@@ -14,7 +14,6 @@ TMDB_KEY = os.environ["TMDB_API_KEY"]
 
 TG_CHANNEL_URL = "https://t.me/s/kinopoisk_soon"
 
-# Стоп-слова: постеры, конкурсы и ретро-факты ("в этот день")
 SKIP_WORDS = (
     "постер", "кадр", "фотосесси", "обложк", "мем", "розыгрыш",
     "конкурс", "подпиш", "реклам", "промокод", "тест:", "угадай",
@@ -63,15 +62,54 @@ def parse_views(views_str):
         return 0
 
 
+def clean_words(text):
+    """Извлекает значимые слова для проверки схожести новостей."""
+    words = re.findall(r"[а-яА-Яa-zA-Z0-9]{4,}", text.lower())
+    return set(words)
+
+
+def is_duplicate(text, existing_texts):
+    """Проверяет, нет ли уже похожей новости по смыслу или названию проекта."""
+    words_a = clean_words(text)
+    if not words_a:
+        return False
+
+    quotes_a = set(re.findall(r"«([^»]+)»", text.lower()))
+
+    for ex in existing_texts:
+        # 1. Если упоминается одно и то же название в кавычках (например, «Обитель зла»)
+        quotes_ex = set(re.findall(r"«([^»]+)»", ex.lower()))
+        if quotes_a and quotes_ex and (quotes_a & quotes_ex):
+            return True
+
+        # 2. Если пересекается больше 35% ключевых слов
+        words_ex = clean_words(ex)
+        if not words_ex:
+            continue
+        intersection = words_a & words_ex
+        similarity = len(intersection) / min(len(words_a), len(words_ex))
+        if similarity > 0.35:
+            return True
+
+    return False
+
+
 def get_user_submitted_news():
-    """Считывает новости, отправленные вами боту в личку за последние 24 часа."""
+    """Считывает новости из лички бота и СРАЗУ очищает очередь Telegram через offset."""
     user_news = []
     cutoff_ts = time.time() - 86400
+    highest_update_id = 0
 
     try:
         url = f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates"
         resp = requests.get(url, params={"timeout": 2}, timeout=5).json()
-        for upd in resp.get("result", []):
+        updates = resp.get("result", [])
+
+        for upd in updates:
+            upd_id = upd.get("update_id", 0)
+            if upd_id > highest_update_id:
+                highest_update_id = upd_id
+
             msg = upd.get("message") or {}
             chat_id = str(msg.get("chat", {}).get("id", ""))
             msg_date = msg.get("date", 0)
@@ -80,17 +118,23 @@ def get_user_submitted_news():
             if chat_id == str(TG_CHAT_ID) and msg_date >= cutoff_ts:
                 clean = text.strip()
                 if len(clean) > 10 and not clean.startswith("/"):
-                    # Исключаем дубли, если одно сообщение отправили дважды
-                    if clean not in user_news:
+                    # Жесткая отсечка дублей в коде
+                    if not is_duplicate(clean, user_news):
                         user_news.append(clean[:300])
+
+        # Подтверждаем прочтение: Telegram удалит эти сообщения из очереди навсегда
+        if highest_update_id > 0:
+            requests.get(url, params={"offset": highest_update_id + 1}, timeout=4)
+            print(f"Очередь Telegram очищена до update_id={highest_update_id}")
+
     except Exception as e:
         print(f"Ошибка проверки лички: {e}")
 
     return user_news
 
 
-def get_top_channel_news(limit=6):
-    """Сбор свежих постов из канала без ретро-фактов и постеров."""
+def get_top_channel_news(exclude_news, limit=6):
+    """Сбор постов из канала без ретро-фактов и без повторов того, что уже есть."""
     posts = []
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now_utc - datetime.timedelta(hours=24)
@@ -127,6 +171,10 @@ def get_top_channel_news(limit=6):
 
             low = clean_text.lower()
             if any(skip in low for skip in SKIP_WORDS):
+                continue
+
+            # Исключаем новость, если автор уже прислал похожую или она уже добавлена
+            if is_duplicate(clean_text, exclude_news) or is_duplicate(clean_text, [p["text"] for p in posts]):
                 continue
 
             views = parse_views(views_m.group(1)) if views_m else 0
@@ -198,7 +246,7 @@ def get_birthday_actors(limit=4):
             ("Matthew McConaughey", "Мэттью Макконахи", 1969),
             ("Ralph Macchio", "Ральф Маччио", 1961),
             ("Kathy Griffin", "Кэти Гриффин", 1960),
-            ("Robert Mapplethorpe", "Марк Блукас", 1972),
+            ("Mark Blucas", "Марк Блукас", 1972),
         ],
     }
 
@@ -218,7 +266,7 @@ def get_birthday_actors(limit=4):
             resp = requests.get(
                 "https://en.wikipedia.org/w/api.php",
                 params={"action": "parse", "page": en_page, "prop": "wikitext", "format": "json"},
-                headers={"User-Agent": "CinemaBot/7.0"},
+                headers={"User-Agent": "CinemaBot/8.0"},
                 timeout=5,
             ).json()
             wikitext = resp.get("parse", {}).get("wikitext", {}).get("*", "")
@@ -289,7 +337,7 @@ def create_collage(photo_urls):
     return output
 
 
-def generate_digest_text(celebrities, user_news, channel_news):
+def generate_digest_text(celebrities, selected_news):
     now = get_msk_now()
     date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
 
@@ -297,44 +345,38 @@ def generate_digest_text(celebrities, user_news, channel_news):
         [f"- {c['name']} ({c['age']} {age_word(c['age'])}) - {c['movies']}" for c in celebrities]
     )
 
-    # Если вы прислали 3 и более новостей, внешние источники игнорируются полностью
-    if len(user_news) >= 3:
-        news_input = "НОВОСТИ ОТ АВТОРА (возьми ровно эти 3):\n" + "\n".join([f"- {n}" for n in user_news[:3]])
-    else:
-        news_input = "НОВОСТИ ОТ АВТОРА (обязательно включи):\n" + ("\n".join([f"- {n}" for n in user_news]) if user_news else "Нет")
-        news_input += "\n\nРЕЗЕРВ ИЗ КАНАЛА (добери недостающие, исключая дубли):\n" + "\n".join([f"- {n}" for n in channel_news])
+    news_text = "\n".join([f"НОВОСТЬ {i+1}: {text}" for i, text in enumerate(selected_news)])
 
     prompt = f"""
-Ты — шеф-редактор Telegram-канала о кино. Напиши пост строго по шаблону ниже.
+Ты — редактор Telegram-канала о кино. Оформи дайджест строго по переданным новостям.
 
 ДАТА: {date_str}
 
-ВХОДНЫЕ ДАННЫЕ ПО НОВОСТЯМ:
-{news_input}
-
-ИМЕНИННИКИ ДНЯ:
+ИМЕНИННИКИ:
 {celebs_text}
+
+СПИСОК ИЗ ТРЕХ РАЗНЫХ НОВОСТЕЙ:
+{news_text}
 
 СТРОГИЙ ШАБЛОН:
 
 🗓 Кинодень: {date_str}
 
 — Новостной дайджест:
-• <b>[Главная суть новости 1 в 6-9 словах].</b> [Короткое дополнение].
-• <b>[Главная суть новости 2 в 6-9 словах].</b> [Короткое дополнение].
-• <b>[Главная суть новости 3 в 6-9 словах].</b> [Короткое дополнение].
+• <b>[Суть новости 1 в 6-9 словах].</b> [Краткое дополнение].
+• <b>[Суть новости 2 в 6-9 словах].</b> [Краткое дополнение].
+• <b>[Суть новости 3 в 6-9 словах].</b> [Краткое дополнение].
 
 — Именинники дня:
 • <u>[Имя Фамилия] (<i>[возраст: год/года/лет]</i>)</u> - [фильмы в кавычках «»]
 
 📰 <a href="https://t.me/vestnikkino">Киновестник</a>
 
-ЖЕСТКИЕ ПРАВИЛА:
-1. РОВНО 3 НОВОСТИ. Никаких повторов (один и тот же фильм или факт нельзя использовать дважды!).
-2. Исключи любые ретро-новости ("в этот день 40 лет назад", "юбилей фильма"). Только свежие события и цифры!
-3. Каждая новость — строго одна емкая строчка.
-4. Выведи всех 4 именинников.
-5. Длина поста — до 850 символов.
+ПРАВИЛА:
+1. Выведи ровно 3 новости, соответствующие НОВОСТИ 1, НОВОСТИ 2 и НОВОСТИ 3 из списка выше.
+2. Каждая новость — строго одна строка. Никаких повторов информации!
+3. Выведи всех 4 именинников.
+4. Общая длина — строго до 850 символов.
 """
 
     models = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
@@ -349,10 +391,9 @@ def generate_digest_text(celebrities, user_news, channel_news):
         except Exception as e:
             print(f"Ошибка {model_name}: {e}")
 
-    # Запасной генератор
-    chosen = (user_news + channel_news)[:3]
+    # Резервная сборка
     lines = [f"🗓 Кинодень: {date_str}", "", "— Новостной дайджест:"]
-    for p in chosen:
+    for p in selected_news:
         lines.append(f"• <b>{p.split('.')[0].strip()}.</b>")
     lines.append("")
     lines.append("— Именинники дня:")
@@ -386,9 +427,24 @@ if __name__ == "__main__":
     urls = [c["photo_url"] for c in celebs if c.get("photo_url")]
     collage = create_collage(urls)
 
+    # 1. Получаем уникальные новости от автора и очищаем очередь бота
     user_news = get_user_submitted_news()
-    channel_news = [] if len(user_news) >= 3 else get_top_channel_news(limit=6)
+    print(f"Новостей от автора: {len(user_news)}")
 
-    post = generate_digest_text(celebs, user_news, channel_news)
+    # 2. Если новостей от автора меньше 3, добираем из канала БЕЗ дублирования
+    final_news = list(user_news[:3])
+    if len(final_news) < 3:
+        channel_news = get_top_channel_news(exclude_news=final_news, limit=6)
+        for post in channel_news:
+            if not is_duplicate(post, final_news):
+                final_news.append(post)
+            if len(final_news) == 3:
+                break
+
+    print(f"Итоговый набор новостей для поста ({len(final_news)}):")
+    for i, n in enumerate(final_news, 1):
+        print(f"  {i}. {n[:70]}...")
+
+    post = generate_digest_text(celebs, final_news)
     send_to_telegram(post, collage)
     print(f"Выполнено за {round(time.time() - t0, 1)} сек.")
