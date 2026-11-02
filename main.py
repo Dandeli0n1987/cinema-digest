@@ -16,7 +16,7 @@ TMDB_KEY = os.environ["TMDB_API_KEY"]
 
 # Имя модели лучше задавать через переменную окружения (например, в workflow).
 # Актуальные названия проверь в документации Google.
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 
 RSS_FEEDS = [
     "https://www.film.ru/rss/news.xml",
