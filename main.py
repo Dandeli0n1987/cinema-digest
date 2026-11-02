@@ -217,12 +217,8 @@ def send_to_telegram(text, collage_bytes):
 
     print("Статус отправки в Telegram:", resp.status_code, resp.text)
     resp.raise_for_status()
-
-
 if __name__ == "__main__":
     print("1. Ищем именинников...")
-    celebs = get-birthday_actors_safe = get_birthday_actors(limit=4) if 'get_birthday_actors' else []
-    # Исправление вызова функции ниже:
     celebs = get_birthday_actors(limit=4)
 
     print("2. Собираем коллаж из фото...")
