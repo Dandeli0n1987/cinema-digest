@@ -24,13 +24,11 @@ MONTHS_RU = {
 
 
 def get_msk_now():
-    """Возвращает текущее время по Москве (UTC+3)."""
     msk_tz = datetime.timezone(datetime.timedelta(hours=3))
     return datetime.datetime.now(msk_tz)
 
 
 def get_birthday_actors(limit=4):
-    """Ищет топ-4 популярных именинников дня и берет их фото и фильмы из TMDB."""
     now = get_msk_now()
     month, day = now.month, now.day
 
@@ -53,10 +51,14 @@ def get_birthday_actors(limit=4):
 
     url = "https://query.wikidata.org/sparql"
     headers = {"User-Agent": "CinemaDailyTelegramBot/1.0"}
-    resp = requests.get(
-        url, params={"query": sparql_query, "format": "json"}, headers=headers, timeout=20
-    )
-    candidates = resp.json().get("results", {}).get("bindings", [])
+    try:
+        resp = requests.get(
+            url, params={"query": sparql_query, "format": "json"}, headers=headers, timeout=20
+        )
+        candidates = resp.json().get("results", {}).get("bindings", [])
+    except Exception as e:
+        print(f"Ошибка запроса к Wikidata: {e}")
+        return []
 
     celebrities = []
     seen_names = set()
@@ -73,34 +75,36 @@ def get_birthday_actors(limit=4):
             continue
         seen_names.add(name)
 
-        tmdb_url = "https://api.themoviedb.org/3/search/person"
-        tmdb_params = {"api_key": TMDB_KEY, "query": name, "language": "ru-RU"}
-        tmdb_resp = requests.get(tmdb_url, params=tmdb_params, timeout=10).json()
-        results = tmdb_resp.get("results", [])
+        try:
+            tmdb_url = "https://api.themoviedb.org/3/search/person"
+            tmdb_params = {"api_key": TMDB_KEY, "query": name, "language": "ru-RU"}
+            tmdb_resp = requests.get(tmdb_url, params=tmdb_params, timeout=10).json()
+            results = tmdb_resp.get("results", [])
 
-        if results and results[0].get("profile_path"):
-            person_data = results[0]
-            photo_url = f"https://image.tmdb.org/t/p/w780{person_data['profile_path']}"
-            known_for = [
-                m.get("title") or m.get("name")
-                for m in person_data.get("known_for", [])
-                if m.get("title") or m.get("name")
-            ]
+            if results and results[0].get("profile_path"):
+                person_data = results[0]
+                photo_url = f"https://image.tmdb.org/t/p/w780{person_data['profile_path']}"
+                known_for = [
+                    m.get("title") or m.get("name")
+                    for m in person_data.get("known_for", [])
+                    if m.get("title") or m.get("name")
+                ]
 
-            celebrities.append(
-                {
-                    "name": person_data.get("name", name),
-                    "age": age,
-                    "movies": ", ".join([f"«{m}»" for m in known_for[:3]]),
-                    "photo_url": photo_url,
-                }
-            )
+                celebrities.append(
+                    {
+                        "name": person_data.get("name", name),
+                        "age": age,
+                        "movies": ", ".join([f"«{m}»" for m in known_for[:3]]),
+                        "photo_url": photo_url,
+                    }
+                )
+        except Exception as e:
+            print(f"Ошибка TMDB для {name}: {e}")
 
     return celebrities
 
 
 def create_collage(photo_urls):
-    """Создает коллаж как на референсе: 1 крупное фото слева и до 3 справа в столбик."""
     images = []
     for url in photo_urls[:4]:
         try:
@@ -113,7 +117,6 @@ def create_collage(photo_urls):
     if not images:
         return None
 
-    # Размер итогового холста: 900x900
     canvas = Image.new("RGB", (900, 900), (20, 20, 20))
 
     if len(images) == 1:
@@ -126,7 +129,6 @@ def create_collage(photo_urls):
         canvas.paste(ImageOps.fit(images[1], (300, 450), centering=(0.5, 0.3)), (600, 0))
         canvas.paste(ImageOps.fit(images[2], (300, 450), centering=(0.5, 0.3)), (600, 450))
     else:
-        # Классическая сетка с вашего скриншота: слева 600x900, справа три по 300x300
         canvas.paste(ImageOps.fit(images[0], (600, 900), centering=(0.5, 0.3)), (0, 0))
         canvas.paste(ImageOps.fit(images[1], (300, 300), centering=(0.5, 0.3)), (600, 0))
         canvas.paste(ImageOps.fit(images[2], (300, 300), centering=(0.5, 0.3)), (600, 300))
@@ -139,7 +141,6 @@ def create_collage(photo_urls):
 
 
 def get_cinema_news(limit=12):
-    """Собирает свежие новости кино из RSS."""
     news_items = []
     for feed_url in RSS_FEEDS:
         try:
@@ -155,7 +156,6 @@ def get_cinema_news(limit=12):
 
 
 def generate_digest_text(celebrities, news):
-    """Формирует текст строго по шаблону со скриншота."""
     client = genai.Client(api_key=GEMINI_KEY)
     now = get_msk_now()
     date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
@@ -202,7 +202,6 @@ def generate_digest_text(celebrities, news):
 
 
 def send_to_telegram(text, collage_bytes):
-    """Отправляет коллаж с подписью в личку автору."""
     if len(text) > 1020:
         text = text[:1017] + "..."
 
@@ -222,6 +221,8 @@ def send_to_telegram(text, collage_bytes):
 
 if __name__ == "__main__":
     print("1. Ищем именинников...")
+    celebs = get-birthday_actors_safe = get_birthday_actors(limit=4) if 'get_birthday_actors' else []
+    # Исправление вызова функции ниже:
     celebs = get_birthday_actors(limit=4)
 
     print("2. Собираем коллаж из фото...")
@@ -233,7 +234,7 @@ if __name__ == "__main__":
 
     print("4. Генерируем текст по шаблону...")
     post_text = generate_digest_text(celebs, news)
-    print("\n", post_text, "\n")
+    print("\n--- СГЕНЕРИРОВАННЫЙ ТЕКСТ ---\n", post_text, "\n---------------------------\n")
 
     print("5. Отправляем вам в личку...")
     send_to_telegram(post_text, collage)
