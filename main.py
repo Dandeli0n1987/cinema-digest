@@ -1,6 +1,7 @@
 import os
 import io
 import re
+import html
 import time
 import datetime
 import requests
@@ -13,10 +14,19 @@ TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 TMDB_KEY = os.environ["TMDB_API_KEY"]
 
+# Имя модели лучше задавать через переменную окружения (например, в workflow).
+# Актуальные названия проверь в документации Google.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+
 RSS_FEEDS = [
     "https://www.film.ru/rss/news.xml",
     "https://www.kinomania.ru/rss/news",
 ]
+
+NEWS_MAX_AGE_HOURS = 48   # новости старше этого возраста не берём
+NEWS_LIMIT = 6            # сколько свежих новостей передаём модели
+CELEBS_LIMIT = 4          # сколько именинников максимум
+CANDIDATES_TO_CHECK = 40  # сколько кандидатов из Википедии проверяем в TMDB
 
 MONTHS_RU = {
     1: "января", 2: "февраля", 3: "марта", 4: "апреля",
@@ -43,39 +53,51 @@ def age_word(age):
     return "лет"
 
 
-def fetch_tmdb_person(name, age):
-    """Ищет актуальное фото, популярность и фильмы актера в TMDB по имени."""
-    try:
-        tmdb_url = "https://api.themoviedb.org/3/search/person"
-        tmdb_params = {"api_key": TMDB_KEY, "query": name, "language": "ru-RU"}
-        resp = requests.get(tmdb_url, params=tmdb_params, timeout=10).json()
-        results = resp.get("results", [])
+# ---------------------------------------------------------------------------
+# Именинники
+# ---------------------------------------------------------------------------
 
-        if results and results[0].get("profile_path"):
-            person_data = results[0]
-            photo_url = f"https://image.tmdb.org/t/p/w780{person_data['profile_path']}"
-            known_for = [
-                m.get("title") or m.get("name")
-                for m in person_data.get("known_for", [])
-                if m.get("title") or m.get("name")
-            ]
-            if not known_for:
-                return None
+def fetch_tmdb_person(name, age):
+    """Ищет человека в TMDB и проверяет, что это действительно тот самый кинодеятель."""
+    try:
+        resp = requests.get(
+            "https://api.themoviedb.org/3/search/person",
+            params={"api_key": TMDB_KEY, "query": name, "language": "ru-RU"},
+            timeout=10,
+        ).json()
+
+        surname = name.split()[-1].lower()
+
+        for person in resp.get("results", [])[:3]:
+            # Только люди кино: актёры, режиссёры, сценаристы
+            if person.get("known_for_department") not in ("Acting", "Directing", "Writing"):
+                continue
+            # Защита от однофамильцев и случайных совпадений
+            if surname not in person.get("name", "").lower():
+                continue
+            if not person.get("profile_path"):
+                continue
+
+            known = [m.get("title") or m.get("name") for m in person.get("known_for", [])]
+            known = [k for k in known if k]
+            if not known:
+                continue
 
             return {
-                "name": person_data.get("name", name),
+                "name": person["name"],
                 "age": age,
-                "popularity": person_data.get("popularity", 0),
-                "movies": ", ".join([f"«{m}»" for m in known_for[:3]]),
-                "photo_url": photo_url,
+                "popularity": person.get("popularity", 0),
+                "movies": ", ".join(f"«{html.escape(m)}»" for m in known[:3]),
+                "photo_url": f"https://image.tmdb.org/t/p/w780{person['profile_path']}",
             }
     except Exception as e:
         print(f"Ошибка TMDB для {name}: {e}")
     return None
 
 
-def get_birthday_actors(limit=4):
-    """Мгновенно парсит именинников кино со страницы дня в русской Википедии + проверяет в TMDB."""
+def get_birthday_actors(limit=CELEBS_LIMIT):
+    """Берёт именинников из Википедии, проверяет в TMDB и сортирует по популярности.
+    Если людей нашлось меньше лимита, возвращает столько, сколько есть (без заглушек)."""
     now = get_msk_now()
     page_title = f"{now.day}_{MONTHS_RU[now.month]}"
 
@@ -86,24 +108,22 @@ def get_birthday_actors(limit=4):
         "prop": "wikitext",
         "format": "json",
     }
-    headers = {"User-Agent": "CinemaDailyTelegramBot/3.0"}
+    headers = {"User-Agent": "CinemaDailyTelegramBot/4.0"}
 
     candidates = []
     try:
         resp = requests.get(wiki_url, params=params, headers=headers, timeout=10).json()
         wikitext = resp.get("parse", {}).get("wikitext", {}).get("*", "")
 
-        # Вырезаем секцию «Родились»
         if "== Родились ==" in wikitext:
-            births_section = wikitext.split("== Родились ==")[1].split("== ")[0]
+            births_section = wikitext.split("== Родились ==")[1].split("\n== ")[0]
         else:
             births_section = wikitext
 
         current_year = None
-        Cinema_keywords = ("актёр", "актриса", "кинорежиссёр", "режиссёр", "сценарист")
+        cinema_keywords = ("актёр", "актриса", "кинорежиссёр", "режиссёр", "сценарист")
 
         for line in births_section.splitlines():
-            # Проверяем год в строке вида "* [[1966 год|1966]]" или "* 1966 — [[Имя]]"
             year_match = re.search(r"\[\[19(\d{2})|\[\[20(\d{2})|\b(19\d{2}|20\d{2})\b", line)
             if line.startswith("*") and not line.startswith("**") and year_match:
                 y_str = year_match.group(0).replace("[", "")
@@ -112,30 +132,29 @@ def get_birthday_actors(limit=4):
                     current_year = int(y_digits.group(0))
 
             low_line = line.lower()
-            if any(k in low_line for k in Cinema_keywords) and ("ум." not in low_line and "†" not in low_line):
+            if any(k in low_line for k in cinema_keywords) and ("ум." not in low_line and "†" not in low_line):
                 links = re.findall(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", line)
                 for target, label in links:
                     clean_target = target.strip()
                     if any(w in clean_target.lower() for w in ("год", "век", "кино", "театр", "премия", "ссср", "сша", "франц", "великобрит")):
                         continue
-                    # Превращаем "Швиммер, Дэвид" -> "Дэвид Швиммер"
                     if "," in clean_target:
                         parts = [p.strip() for p in clean_target.split(",", 1)]
                         person_name = f"{parts[1]} {parts[0]}"
                     else:
                         person_name = label.strip() if label else clean_target
 
+                    # Сегодня день рождения, поэтому возраст = текущий год - год рождения
                     if current_year and 1935 <= current_year <= 2010:
                         candidates.append((person_name, now.year - current_year))
                     break
     except Exception as e:
-        print(f"Ошибка чтения Wikipedia API: {e}")
+        print(f"Ошибка Wikipedia API: {e}")
 
     celebrities = []
     seen_names = set()
 
-    # Проверяем кандидатов в TMDB
-    for name, age in candidates[:30]:
+    for name, age in candidates[:CANDIDATES_TO_CHECK]:
         if name in seen_names:
             continue
         seen_names.add(name)
@@ -144,34 +163,12 @@ def get_birthday_actors(limit=4):
             seen_names.add(info["name"])
             celebrities.append(info)
 
-    # Сортируем по мировой популярности в TMDB и берем топ-4
     celebrities.sort(key=lambda x: x["popularity"], reverse=True)
-    celebrities = celebrities[:limit]
-
-    # Если вдруг нашли меньше 4, добираем гарантированными звездами
-    if len(celebrities) < limit:
-        fallback_actors = [
-            ("Дэвид Швиммер", now.year - 1966),
-            ("Шахрукх Кхан", now.year - 1965),
-            ("Тони Коллетт", now.year - 1972),
-            ("Линн Нотидж", now.year - 1964),
-            ("Кэтрин Изабель", now.year - 1981),
-            ("Марилу Хеннер", now.year - 1952),
-        ]
-        for fb_name, fb_age in fallback_actors:
-            if len(celebrities) >= limit:
-                break
-            if fb_name not in seen_names:
-                info = fetch_tmdb_person(fb_name, fb_age)
-                if info and info["name"] not in seen_names:
-                    seen_names.add(info["name"])
-                    celebrities.append(info)
-
     return celebrities[:limit]
 
 
 def create_collage(photo_urls):
-    """Создает коллаж: 1 крупное фото слева и до 3 справа в столбик."""
+    """Создаёт коллаж из фото (1 крупное слева, остальные справа)."""
     images = []
     headers = {"User-Agent": "Mozilla/5.0"}
     for url in photo_urls[:4]:
@@ -209,147 +206,209 @@ def create_collage(photo_urls):
     return output
 
 
-def get_cinema_news(limit=10):
-    """Собирает свежие новости кино из RSS."""
-    news_items = []
+# ---------------------------------------------------------------------------
+# Новости
+# ---------------------------------------------------------------------------
+
+def get_cinema_news(hours=NEWS_MAX_AGE_HOURS, limit=NEWS_LIMIT):
+    """Собирает свежие новости кино из RSS. Записи без даты или старше `hours` часов пропускаются."""
+    cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours)
+    items = []
+    seen_titles = set()
+
     for feed_url in RSS_FEEDS:
         try:
             feed = feedparser.parse(feed_url)
-            for entry in feed.entries[:5]:
-                title = entry.get("title", "").strip()
-                summary = re.sub(r"<[^>]+>", "", entry.get("summary", "")).strip()
-                if title:
-                    news_items.append({"title": title, "summary": summary[:180]})
         except Exception as e:
             print(f"Ошибка RSS {feed_url}: {e}")
-    return news_items[:limit]
+            continue
+
+        if not feed.entries:
+            print(f"Пустая лента или недоступна: {feed_url}")
+            continue
+
+        for entry in feed.entries[:20]:
+            if not getattr(entry, "published_parsed", None):
+                continue  # без даты не берём: не можем проверить свежесть
+            published = datetime.datetime(*entry.published_parsed[:6], tzinfo=datetime.timezone.utc)
+            if published < cutoff:
+                continue
+
+            title = entry.get("title", "").strip()
+            if not title or title.lower() in seen_titles:
+                continue
+            seen_titles.add(title.lower())
+
+            summary = re.sub(r"<[^>]+>", "", entry.get("summary", "")).strip()
+            items.append({
+                "title": title,
+                "summary": summary[:300],
+                "published": published,
+            })
+
+    items.sort(key=lambda x: x["published"], reverse=True)
+    return items[:limit]
 
 
-def build_fallback_digest(date_str, celebrities, news):
-    """Запасной генератор текста по вашему шаблону, если все серверы Gemini перегружены."""
-    lines = [f"🗓 Кинодень: {date_str}", "", "— Новостной дайджест:"]
-    for item in news[:4]:
-        title = item["title"].rstrip(".")
-        lines.append(f"• <b>{title}.</b>")
-
-    lines.append("")
-    lines.append("— Именинники дня:")
-    for c in celebrities:
-        w = age_word(c["age"])
-        lines.append(f"• <u>{c['name']} (<i>{c['age']} {w}</i>)</u> - {c['movies']}")
-
+def build_fallback_news_block(news):
+    """Запасной вариант без модели: просто заголовки свежих новостей."""
+    lines = [f"• <b>{html.escape(n['title'].rstrip('.'))}.</b>" for n in news[:3]]
     return "\n".join(lines)
 
 
-def generate_digest_text(celebrities, news):
-    """Генерирует пост через доступные модели Gemini или собирает по шаблону при перегрузке 503."""
-    client = genai.Client(api_key=GEMINI_KEY)
-    now = get_msk_now()
-    date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
+def generate_news_block(news):
+    """Просит модель выбрать до 3 новостей и кратко их описать, используя только переданные факты.
+    Возвращает готовый текст блока или запасной вариант."""
+    if not news:
+        return ""
 
-    celebs_text = "\n".join(
-        [f"- {c['name']} ({c['age']} {age_word(c['age'])}) - {c['movies']}" for c in celebrities]
+    client = genai.Client(api_key=GEMINI_KEY)
+
+    news_text = "\n".join(
+        f"{i}. {n['title']} — {n['summary']}" for i, n in enumerate(news, start=1)
     )
-    news_text = "\n".join([f"- {n['title']}: {n['summary']}" for n in news])
 
     prompt = f"""
-Ты — редактор Telegram-канала о кино. Составь ежедневный пост строго по шаблону ниже.
+Ниже список свежих новостей кино. Выбери до трёх самых значимых и напиши по одной строке на каждую
+строго в формате:
+• <b>Суть новости в 5–8 словах.</b> Одно короткое предложение с деталями из описания.
 
-ДАТА: {date_str}
+Правила:
+- Используй только факты из списка ниже. Не добавляй дат, имён, названий и деталей, которых там нет.
+- Если в описании нет подробностей, оставь только жирную часть с сутью.
+- Используй только теги <b>, <i>, <u>. Никаких вступлений и заключений, только строки с новостями.
 
-СЫРЫЕ НОВОСТИ (выбери 3-4 главные):
+НОВОСТИ:
 {news_text}
-
-ИМЕНИННИКИ (перечисли всех по порядку):
-{celebs_text}
-
-СТРОГИЙ ШАБЛОН ОТВЕТА (используй только HTML-теги Telegram <b>, <i>, <u>):
-
-🗓 Кинодень: {date_str}
-
-— Новостной дайджест:
-• <b>[Ключевая суть первой новости в 5-8 словах].</b> [Короткое дополнение в 2-5 слов, если нужно].
-• <b>[Ключевая суть второй новости].</b> [Короткое дополнение].
-• <b>[Ключевая суть третьей новости].</b> [Короткое дополнение].
-
-— Именинники дня:
-• <u>[Имя Фамилия] (<i>[возраст с правильным склонением: год/года/лет]</i>)</u> - [2-3 лучших фильма в кавычках «» через запятую]
-
-ПРАВИЛА:
-1. Никаких лишних вступлений и прощаний, начинай сразу со строки "🗓 Кинодень: ...".
-2. НЕ используй Markdown (** или __), используй только теги <b>, <i>, <u> как в шаблоне.
-3. Общая длина текста должна быть строго до 900 символов.
 """
 
-    # Динамически узнаем у API, какие модели генерации текста доступны вашему ключу
-    available_models = ["gemini-3.8-flash"]
+    models_to_try = [GEMINI_MODEL]
     try:
         for m in client.models.list():
             name = m.name.replace("models/", "")
             if "gemini" in name and ("flash" in name or "pro" in name):
                 if all(skip not in name for skip in ("tts", "image", "vision", "embedding", "audio", "live")):
-                    if name not in available_models:
-                        available_models.append(name)
-        print("Доступные модели для ключа:", available_models[:6])
+                    if name not in models_to_try:
+                        models_to_try.append(name)
     except Exception as e:
-        print("Не удалось получить список моделей:", e)
+        print("Ошибка получения списка моделей:", e)
 
-    for model_name in available_models[:5]:
+    for model_name in models_to_try[:4]:
         for attempt in range(2):
             try:
-                print(f"Пробуем генерацию через {model_name} (попытка {attempt + 1})...")
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
-                if response and response.text:
-                    return response.text.strip()
+                response = client.models.generate_content(model=model_name, contents=prompt)
+                text = (response.text or "").strip() if response else ""
+                text = re.sub(r"^```[a-z]*\n?|```$", "", text).strip()
+                if text and "•" in text:
+                    return text
             except Exception as e:
                 err_str = str(e)
-                print(f"Модель {model_name} ответила ошибкой: {err_str[:160]}")
+                print(f"Ошибка модели {model_name}: {err_str[:200]}")
                 if "404" in err_str or "NOT_FOUND" in err_str:
-                    break  # Нет смысла повторять, если модель не поддерживается
-                time.sleep(5)
+                    break
+                time.sleep(3)
 
-    print("Все модели ИИ сейчас перегружены (503). Формируем пост по встроенному шаблону!")
-    return build_fallback_digest(date_str, celebrities, news)
+    return build_fallback_news_block(news)
 
 
-def send_to_telegram(text, collage_bytes):
-    """Отправляет коллаж с подписью в личку автору."""
-    if len(text) > 1020:
-        text = text[:1017] + "..."
+# ---------------------------------------------------------------------------
+# Сборка и отправка
+# ---------------------------------------------------------------------------
 
-    if collage_bytes:
-        url = f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto"
-        files = {"photo": ("collage.jpg", collage_bytes, "image/jpeg")}
-        data = {"chat_id": TG_CHAT_ID, "caption": text, "parse_mode": "HTML"}
-        resp = requests.post(url, data=data, files=files, timeout=30)
-    else:
-        url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-        data = {"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"}
+def build_post(date_str, celebs, news_block):
+    """Собирает пост в коде. Модель здесь не участвует, поэтому именинники не искажаются."""
+    parts = [f"🗓 Кинодень: {date_str}"]
+
+    if news_block:
+        parts += ["", "— Новостной дайджест:", news_block]
+
+    if celebs:
+        parts += ["", "— Именинники дня:"]
+        for c in celebs:
+            parts.append(
+                f"• <u>{html.escape(c['name'])} (<i>{c['age']} {age_word(c['age'])}</i>)</u> - {c['movies']}"
+            )
+
+    return "\n".join(parts)
+
+
+def strip_tags(text):
+    return re.sub(r"</?(b|i|u)>", "", text)
+
+
+def tg_send_message(text):
+    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
+    data = {"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"}
+    resp = requests.post(url, data=data, timeout=20)
+    if resp.status_code == 400:
+        # Если Telegram не принял HTML, отправляем без разметки
+        print("HTML не принят, отправляю без разметки:", resp.text)
+        data = {"chat_id": TG_CHAT_ID, "text": strip_tags(text)}
         resp = requests.post(url, data=data, timeout=20)
-
-    print("Статус отправки в Telegram:", resp.status_code, resp.text)
+    print("sendMessage:", resp.status_code, resp.text[:200])
     resp.raise_for_status()
 
 
+def tg_send_photo(collage_bytes, caption=""):
+    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto"
+    data = {"chat_id": TG_CHAT_ID}
+    if caption:
+        data.update({"caption": caption, "parse_mode": "HTML"})
+
+    collage_bytes.seek(0)
+    files = {"photo": ("collage.jpg", collage_bytes, "image/jpeg")}
+    resp = requests.post(url, data=data, files=files, timeout=30)
+
+    if resp.status_code == 400 and caption:
+        print("HTML в подписи не принят, отправляю без разметки:", resp.text)
+        data = {"chat_id": TG_CHAT_ID, "caption": strip_tags(caption)}
+        collage_bytes.seek(0)
+        files = {"photo": ("collage.jpg", collage_bytes, "image/jpeg")}
+        resp = requests.post(url, data=data, files=files, timeout=30)
+
+    print("sendPhoto:", resp.status_code, resp.text[:200])
+    resp.raise_for_status()
+
+
+def send_post(text, collage_bytes):
+    """Если текст помещается в подпись (до 1024 символов), отправляем фото с подписью.
+    Иначе фото отдельно, а текст отдельным сообщением. Текст никогда не обрезается."""
+    if collage_bytes and len(text) <= 1024:
+        tg_send_photo(collage_bytes, caption=text)
+    elif collage_bytes:
+        tg_send_photo(collage_bytes)
+        tg_send_message(text)
+    else:
+        tg_send_message(text)
+
+
 if __name__ == "__main__":
-    print("1. Ищем именинников через Wikipedia API + TMDB...")
-    celebs = get_birthday_actors(limit=4)
+    now = get_msk_now()
+    date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
+
+    print("1. Ищем именинников...")
+    celebs = get_birthday_actors()
     print(f"Найдено именинников: {len(celebs)} -> {[c['name'] for c in celebs]}")
 
-    print("2. Собираем коллаж из фото...")
+    print("2. Собираем коллаж...")
     photo_urls = [c["photo_url"] for c in celebs if c.get("photo_url")]
-    collage = create_collage(photo_urls)
+    collage = create_collage(photo_urls) if photo_urls else None
 
-    print("3. Читаем новости...")
+    print("3. Читаем свежие новости...")
     news = get_cinema_news()
+    print(f"Свежих новостей: {len(news)}")
+    for n in news:
+        print("  -", n["published"].isoformat(), n["title"])
 
-    print("4. Генерируем текст по шаблону...")
-    post_text = generate_digest_text(celebs, news)
+    print("4. Готовим новостной блок...")
+    news_block = generate_news_block(news)
+
+    post_text = build_post(date_str, celebs, news_block)
     print("\n", post_text, "\n")
 
-    print("5. Отправляем вам в личку...")
-    send_to_telegram(post_text, collage)
-    print("Готово!")
+    if not celebs and not news_block:
+        print("Нечего публиковать сегодня. Пост пропущен.")
+    else:
+        print("5. Отправляем в Telegram...")
+        send_post(post_text, collage)
+        print("Готово!")
