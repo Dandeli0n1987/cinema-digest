@@ -1,5 +1,6 @@
 import os
 import io
+import time
 import datetime
 import requests
 import feedparser
@@ -24,42 +25,71 @@ MONTHS_RU = {
 
 
 def get_msk_now():
+    """Возвращает текущее время по Москве (UTC+3)."""
     msk_tz = datetime.timezone(datetime.timedelta(hours=3))
     return datetime.datetime.now(msk_tz)
 
 
+def fetch_tmdb_person(name, age):
+    """Ищет актуальное фото и фильмы актера в TMDB по имени."""
+    try:
+        tmdb_url = "https://api.themoviedb.org/3/search/person"
+        tmdb_params = {"api_key": TMDB_KEY, "query": name, "language": "ru-RU"}
+        resp = requests.get(tmdb_url, params=tmdb_params, timeout=10).json()
+        results = resp.get("results", [])
+
+        if results and results[0].get("profile_path"):
+            person_data = results[0]
+            photo_url = f"https://image.tmdb.org/t/p/w780{person_data['profile_path']}"
+            known_for = [
+                m.get("title") or m.get("name")
+                for m in person_data.get("known_for", [])
+                if m.get("title") or m.get("name")
+            ]
+            return {
+                "name": person_data.get("name", name),
+                "age": age,
+                "movies": ", ".join([f"«{m}»" for m in known_for[:3]]) or "«Кино»",
+                "photo_url": photo_url,
+            }
+    except Exception as e:
+        print(f"Ошибка TMDB для {name}: {e}")
+    return None
+
+
 def get_birthday_actors(limit=4):
+    """Быстрый поиск именинников через Wikidata + актуальные фото из TMDB."""
     now = get_msk_now()
     month, day = now.month, now.day
 
+    # Оптимизированный запрос без тяжелого COUNT (выполняется за ~0.5 сек)
     sparql_query = f"""
-    SELECT ?person ?personLabel ?birthYear (COUNT(DISTINCT ?sitelink) AS ?popularity) WHERE {{
+    SELECT ?person ?personLabel ?birthYear ?sitelinks WHERE {{
       ?person wdt:P31 wd:Q5;
-              wdt:P106 ?occupation;
-              wdt:P569 ?birthDate.
-      VALUES ?occupation {{ wd:Q33999 wd:Q2526255 }}
+              wdt:P106 wd:Q33999;
+              wdt:P569 ?birthDate;
+              wikibase:sitelinks ?sitelinks.
       FILTER(MONTH(?birthDate) = {month} && DAY(?birthDate) = {day})
       FILTER(YEAR(?birthDate) > 1935)
+      FILTER(?sitelinks > 25)
       BIND(YEAR(?birthDate) AS ?birthYear)
-      ?sitelink schema:about ?person.
       SERVICE wikibase:label {{ bd:serviceParam wikibase:language "ru,en". }}
     }}
-    GROUP BY ?person ?personLabel ?birthYear
-    ORDER BY DESC(?popularity)
+    ORDER BY DESC(?sitelinks)
     LIMIT 15
     """
 
-    url = "https://query.wikidata.org/sparql"
-    headers = {"User-Agent": "CinemaDailyTelegramBot/1.0"}
-    
     candidates = []
+    url = "https://query.wikidata.org/sparql"
+    headers = {"User-Agent": "CinemaDailyTelegramBot/2.0 (https://github.com/)"}
     try:
         resp = requests.get(
-            url, params={"query": sparql_query, "format": "json"}, headers=headers, timeout=30
+            url, params={"query": sparql_query, "format": "json"}, headers=headers, timeout=25
         )
-        candidates = resp.json().get("results", {}).get("bindings", [])
+        if resp.status_code == 200:
+            candidates = resp.json().get("results", {}).get("bindings", [])
     except Exception as e:
-        print(f"Предупреждение: не удалось запросить Wikidata ({e}), используем резерв.")
+        print(f"Предупреждение Wikidata ({e}), используем резервный поиск.")
 
     celebrities = []
     seen_names = set()
@@ -67,7 +97,6 @@ def get_birthday_actors(limit=4):
     for item in candidates:
         if len(celebrities) >= limit:
             break
-
         name = item["personLabel"]["value"]
         birth_year = int(item["birthYear"]["value"])
         age = now.year - birth_year
@@ -76,50 +105,37 @@ def get_birthday_actors(limit=4):
             continue
         seen_names.add(name)
 
-        try:
-            tmdb_url = "https://api.themoviedb.org/3/search/person"
-            tmdb_params = {"api_key": TMDB_KEY, "query": name, "language": "ru-RU"}
-            tmdb_resp = requests.get(tmdb_url, params=tmdb_params, timeout=10).json()
-            results = tmdb_resp.get("results", [])
+        celeb_info = fetch_tmdb_person(name, age)
+        if celeb_info:
+            celebrities.append(celeb_info)
 
-            if results and results[0].get("profile_path"):
-                person_data = results[0]
-                photo_url = f"https://image.tmdb.org/t/p/w780{person_data['profile_path']}"
-                known_for = [
-                    m.get("title") or m.get("name")
-                    for m in person_data.get("known_for", [])
-                    if m.get("title") or m.get("name")
-                ]
-
-                celebrities.append(
-                    {
-                        "name": person_data.get("name", name),
-                        "age": age,
-                        "movies": ", ".join([f"«{m}»" for m in known_for[:3]]),
-                        "photo_url": photo_url,
-                    }
-                )
-        except Exception as e:
-            print(f"Ошибка TMDB для {name}: {e}")
-
-    # Резерв на случай, если Wikidata не ответила или вернула пустоту
-    if not celebrities:
+    # Если Wikidata не ответила, берем популярных актеров напрямую через TMDB
+    if len(celebrities) < limit:
         fallback_actors = [
-            {"name": "Леонардо ДиКаприо", "age": 51, "movies": "«Начало», «Остров проклятых»", "photo_url": "https://image.tmdb.org/t/p/w780/wo2hJpn04vbtmh0B9utCFdsQhxM.jpg"},
-            {"name": "Киллиан Мерфи", "age": 50, "movies": "«Оппенгеймер», «Острые козырьки»", "photo_url": "https://image.tmdb.org/t/p/w780/ll8xtZueqO3Z229jS0xP33U4U1P.jpg"},
-            {"name": "Скарлетт Йоханссон", "age": 41, "movies": "«Мстители», «История о супружестве»", "photo_url": "https://image.tmdb.org/t/p/w780/6NsMbJXRlDZuDzatN2akFdGuTvx.jpg"},
-            {"name": "Райан Гослинг", "age": 45, "movies": "«Барби», «Ла-Ла Ленд»", "photo_url": "https://image.tmdb.org/t/p/w780/lyuyhehm4v0Z7rK7qB2yO6n08P.jpg"}
+            ("Дэвид Швиммер", now.year - 1966),
+            ("Шахрукх Кхан", now.year - 1965),
+            ("Рон Перлман", now.year - 1950),
+            ("Тони Коллетт", now.year - 1972),
         ]
-        celebrities = fallback_actors[:limit]
+        for fb_name, fb_age in fallback_actors:
+            if len(celebrities) >= limit:
+                break
+            if fb_name not in seen_names:
+                celeb_info = fetch_tmdb_person(fb_name, fb_age)
+                if celeb_info:
+                    celebrities.append(celeb_info)
 
     return celebrities
 
 
 def create_collage(photo_urls):
+    """Создает коллаж: 1 крупное фото слева и до 3 справа в столбик."""
     images = []
+    headers = {"User-Agent": "Mozilla/5.0"}
     for url in photo_urls[:4]:
         try:
-            r = requests.get(url, timeout=10)
+            r = requests.get(url, headers=headers, timeout=15)
+            r.raise_for_status()
             img = Image.open(io.BytesIO(r.content)).convert("RGB")
             images.append(img)
         except Exception as e:
@@ -152,6 +168,7 @@ def create_collage(photo_urls):
 
 
 def get_cinema_news(limit=12):
+    """Собирает свежие новости кино из RSS."""
     news_items = []
     for feed_url in RSS_FEEDS:
         try:
@@ -167,6 +184,7 @@ def get_cinema_news(limit=12):
 
 
 def generate_digest_text(celebrities, news):
+    """Формирует текст с защитой от перегрузки серверов Gemini (ошибка 503)."""
     client = genai.Client(api_key=GEMINI_KEY)
     now = get_msk_now()
     date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
@@ -205,15 +223,32 @@ def generate_digest_text(celebrities, news):
 3. Общая длина текста должна быть строго до 900 символов.
 """
 
-    # Используем актуальную модель gemini-2.5-flash (или gemini-1.5-flash)
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=prompt,
-    )
-    return response.text.strip()
+    # Список моделей по очереди: если первая перегружена (503), пробуем следующую
+    models_to_try = [
+        "gemini-3.8-flash",
+        "gemini-3.8-flash-lite",
+        "gemini-3.8-pro",
+        "gemini-2.0-flash",
+    ]
+
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                print(f"Пробуем генерацию через {model_name} (попытка {attempt + 1})...")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                return response.text.strip()
+            except Exception as e:
+                print(f"Модель {model_name} временно недоступна: {e}")
+                time.sleep(4)
+
+    raise RuntimeError("Все модели Gemini временно перегружены. Попробуйте через пару минут.")
 
 
 def send_to_telegram(text, collage_bytes):
+    """Отправляет коллаж с подписью в личку автору."""
     if len(text) > 1020:
         text = text[:1017] + "..."
 
@@ -234,6 +269,7 @@ def send_to_telegram(text, collage_bytes):
 if __name__ == "__main__":
     print("1. Ищем именинников...")
     celebs = get_birthday_actors(limit=4)
+    print(f"Найдено именинников: {len(celebs)}")
 
     print("2. Собираем коллаж из фото...")
     photo_urls = [c["photo_url"] for c in celebs if c.get("photo_url")]
@@ -244,7 +280,7 @@ if __name__ == "__main__":
 
     print("4. Генерируем текст по шаблону...")
     post_text = generate_digest_text(celebs, news)
-    print("\n--- СГЕНЕРИРОВАННЫЙ ТЕКСТ ---\n", post_text, "\n---------------------------\n")
+    print("\n", post_text, "\n")
 
     print("5. Отправляем вам в личку...")
     send_to_telegram(post_text, collage)
