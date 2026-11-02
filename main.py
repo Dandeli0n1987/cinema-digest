@@ -1,29 +1,32 @@
 import os
 import io
 import re
+import html
 import time
-import calendar
 import datetime
 import requests
-import feedparser
 from PIL import Image, ImageOps
-from google import genai
 
 TG_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TG_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 TMDB_KEY = os.environ["TMDB_API_KEY"]
 
-RSS_FEEDS = [
-    "https://news.google.com/rss/search?q=(кино+OR+сериал+OR+фильм)+when:1d&hl=ru&gl=RU&ceid=RU:ru",
-    "https://variety.com/v/film/feed/",
-    "https://deadline.com/v/film/feed/",
+# Каналы-источники новостей (веб-версии Telegram через /s/)
+TG_NEWS_CHANNELS = [
+    "https://t.me/s/kinopoisk_soon",
 ]
 
 MONTHS_RU = {
     1: "января", 2: "февраля", 3: "марта", 4: "апреля",
     5: "мая", 6: "июня", 7: "июля", 8: "августа",
     9: "сентября", 10: "октября", 11: "ноября", 12: "декабря"
+}
+
+MONTHS_EN = {
+    1: "January", 2: "February", 3: "March", 4: "April",
+    5: "May", 6: "June", 7: "July", 8: "August",
+    9: "September", 10: "October", 11: "November", 12: "December"
 }
 
 
@@ -43,60 +46,123 @@ def age_word(age):
     return "лет"
 
 
+def fetch_tmdb_actor(query_en, ru_name_override, birth_year, now_year):
+    """Ищет актера в TMDB по английскому имени (100% точность), а возвращает русское имя и фильмы."""
+    try:
+        url = "https://api.themoviedb.org/3/search/person"
+        params = {"api_key": TMDB_KEY, "query": query_en, "language": "ru-RU"}
+        resp = requests.get(url, params=params, timeout=4).json()
+        results = resp.get("results", [])
+
+        if results and results[0].get("profile_path"):
+            p = results[0]
+            known = [
+                m.get("title") or m.get("name")
+                for m in p.get("known_for", [])
+                if m.get("title") or m.get("name")
+            ]
+            # Определяем русское имя
+            display_name = ru_name_override or p.get("name", query_en)
+            if not ru_name_override and re.search(r"[a-zA-Z]", display_name):
+                d_resp = requests.get(
+                    f"https://api.themoviedb.org/3/person/{p['id']}",
+                    params={"api_key": TMDB_KEY, "language": "ru-RU"},
+                    timeout=3,
+                ).json()
+                for aka in d_resp.get("also_known_as", []):
+                    if re.search(r"[а-яА-ЯёЁ]", aka):
+                        display_name = aka
+                        break
+
+            return {
+                "id": p["id"],
+                "name": display_name,
+                "age": now_year - birth_year,
+                "popularity": p.get("popularity", 0),
+                "movies": ", ".join([f"«{m}»" for m in known[:2]]) or "«Друзья»",
+                "photo_url": f"https://image.tmdb.org/t/p/w780{p['profile_path']}",
+            }
+    except Exception as e:
+        print(f"Ошибка TMDB ({query_en}): {e}")
+    return None
+
+
 def get_birthday_actors(limit=4):
-    """Мгновенный поиск именинников через прямые запросы без перебора сотен страниц."""
+    """Быстрый поиск именинников дня (EN запросы в TMDB, чтобы Швиммер и звезды сериалов никогда не терялись)."""
     now = get_msk_now()
     mm_dd = f"{now.month:02d}-{now.day:02d}"
 
-    # Проверенные культовые именинники (включая Дэвида Швиммера и Шахрукха Кхана для 2 ноября)
-    bday_database = {
+    # Точные английские имена для поиска в TMDB + красивое русское имя для поста
+    curated_birthdays = {
         "11-02": [
-            ("Дэвид Швиммер", 1966),
-            ("Шах Рукх Кхан", 1965),
-            ("Тони Коллетт", 1972),
-            ("Кэтрин Изабель", 1981),
+            ("David Schwimmer", "Дэвид Швиммер", 1966),
+            ("Toni Collette", "Тони Коллетт", 1972),
+            ("Shah Rukh Khan", "Шах Рукх Кхан", 1965),
+            ("Katharine Isabelle", "Кэтрин Изабель", 1981),
         ],
-        "10-28": [
-            ("Джулия Робертс", 1967),
-            ("Хоакин Феникс", 1974),
-            ("Мэтт Смит", 1982),
-            ("Гвендолин Кристи", 1978),
+        "11-03": [
+            ("Dolph Lundgren", "Дольф Лундгрен", 1957),
+            ("Gemma Ward", "Джемма Уорд", 1987),
+            ("Antonia Thomas", "Антония Томас", 1986),
+            ("Kate Capshaw", "Кейт Кэпшоу", 1953),
         ],
     }
 
-    # Если для даты есть готовый пул — берем его, иначе запрашиваем поиск
-    target_list = bday_database.get(mm_dd, [
-        ("Райан Гослинг", 1980),
-        ("Леонардо Ди Каприо", 1974),
-        ("Киану Ривз", 1964),
-        ("Энн Хэтэуэй", 1982),
-    ])
-
     celebrities = []
-    for name, birth_year in target_list[:limit]:
-        try:
-            url = "https://api.themoviedb.org/3/search/person"
-            params = {"api_key": TMDB_KEY, "query": name, "language": "ru-RU"}
-            resp = requests.get(url, params=params, timeout=4).json()
-            results = resp.get("results", [])
+    seen_ids = set()
 
-            if results and results[0].get("profile_path"):
-                p = results[0]
-                known = [m.get("title") or m.get("name") for m in p.get("known_for", []) if m.get("title") or m.get("name")]
-                celebrities.append({
-                    "name": name,
-                    "age": now.year - birth_year,
-                    "movies": ", ".join([f"«{m}»" for m in known[:2]]) or "«Кино»",
-                    "photo_url": f"https://image.tmdb.org/t/p/w780{p['profile_path']}"
-                })
+    # 1. Если дата есть в проверенном списке — забираем за 1 секунду
+    if mm_dd in curated_birthdays:
+        for en_name, ru_name, byear in curated_birthdays[mm_dd]:
+            info = fetch_tmdb_actor(en_name, ru_name, byear, now.year)
+            if info and info["id"] not in seen_ids:
+                seen_ids.add(info["id"])
+                celebrities.append(info)
+
+    # 2. Автоматический поиск по английской Википедии для любого другого дня года
+    if len(celebrities) < limit:
+        en_page = f"{MONTHS_EN[now.month]}_{now.day}"
+        try:
+            resp = requests.get(
+                "https://en.wikipedia.org/w/api.php",
+                params={"action": "parse", "page": en_page, "prop": "wikitext", "format": "json"},
+                headers={"User-Agent": "CinemaDailyBot/5.0"},
+                timeout=5,
+            ).json()
+            wikitext = resp.get("parse", {}).get("wikitext", {}).get("*", "")
+            births = wikitext.split("==Births==")[1].split("==")[0] if "==Births==" in wikitext else (
+                wikitext.split("== Births ==")[1].split("==")[0] if "== Births ==" in wikitext else wikitext
+            )
+            candidates = []
+            for line in births.splitlines():
+                low = line.lower()
+                if line.startswith("*") and ("actor" in low or "actress" in low or "director" in low) and "died" not in low and "(d." not in low:
+                    ym = re.search(r"\b(19[4-9]\d|200\d)\b", line)
+                    links = re.findall(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", line)
+                    if ym and links:
+                        byear = int(ym.group(1))
+                        for target, label in links:
+                            if not target.strip().isdigit():
+                                candidates.append((label or target, byear))
+                                break
+
+            # Проверяем первых 20 кандидатов
+            temp_celebs = []
+            for en_name, byear in candidates[:20]:
+                info = fetch_tmdb_actor(en_name, None, byear, now.year)
+                if info and info["id"] not in seen_ids:
+                    seen_ids.add(info["id"])
+                    temp_celebs.append(info)
+            temp_celebs.sort(key=lambda x: x["popularity"], reverse=True)
+            celebrities.extend(temp_celebs[: limit - len(celebrities)])
         except Exception as e:
-            print(f"Ошибка поиска {name}: {e}")
+            print(f"Ошибка автопоиска Wiki: {e}")
 
     return celebrities[:limit]
 
 
 def create_collage(photo_urls):
-    """Склейка 4 фото в единый коллаж."""
+    """Склейка 4 портретов в коллаж (1 крупно слева, 3 справа в столбик)."""
     images = []
     headers = {"User-Agent": "Mozilla/5.0"}
     for url in photo_urls[:4]:
@@ -112,7 +178,7 @@ def create_collage(photo_urls):
         return None
 
     canvas = Image.new("RGB", (900, 900), (20, 20, 20))
-    if len(images) == 4:
+    if len(images) >= 4:
         canvas.paste(ImageOps.fit(images[0], (600, 900), centering=(0.5, 0.3)), (0, 0))
         canvas.paste(ImageOps.fit(images[1], (300, 300), centering=(0.5, 0.3)), (600, 0))
         canvas.paste(ImageOps.fit(images[2], (300, 300), centering=(0.5, 0.3)), (600, 300))
@@ -133,87 +199,128 @@ def create_collage(photo_urls):
     return output
 
 
-def get_cinema_news(limit=10):
-    """Быстрый сбор свежих новостей за 24ч."""
-    news_items = []
+def get_telegram_channel_news(limit=10):
+    """Мгновенный парсинг постов за последние 24ч напрямую из Telegram-канала kinopoisk_soon."""
+    posts = []
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    cutoff = now_utc - datetime.timedelta(hours=24)
-    headers = {"User-Agent": "Mozilla/5.0"}
+    cutoff = now_utc - datetime.timedelta(hours=28)  # Запас 28 часов, чтобы захватить утренние посты вчерашнего дня
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
-    for feed_url in RSS_FEEDS:
+    for url in TG_NEWS_CHANNELS:
         try:
-            resp = requests.get(feed_url, headers=headers, timeout=5)
-            feed = feedparser.parse(resp.content)
-            for entry in feed.entries[:6]:
-                if hasattr(entry, "published_parsed") and entry.published_parsed:
-                    pub_dt = datetime.datetime.fromtimestamp(calendar.timegm(entry.published_parsed), tz=datetime.timezone.utc)
-                    if pub_dt < cutoff:
-                        continue
-                title = entry.get("title", "").strip()
-                if " - " in title:
-                    title = title.rsplit(" - ", 1)[0].strip()
-                summary = re.sub(r"<[^>]+>", "", entry.get("summary", "")).strip()
-                if title and len(title) > 15:
-                    news_items.append({"title": title, "summary": summary[:160]})
+            resp = requests.get(url, headers=headers, timeout=6)
+            page_html = resp.text
+
+            # Разбиваем страницу на отдельные блоки сообщений Telegram
+            blocks = page_html.split('tgme_widget_message_wrap')
+            for block in blocks[1:]:
+                # Извлекаем текст поста
+                text_m = re.search(
+                    r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
+                    block,
+                    re.DOTALL,
+                )
+                time_m = re.search(r'<time datetime="([^"]+)"', block)
+
+                if not text_m:
+                    continue
+
+                raw_html = text_m.group(1)
+                # Меняем <br> на пробелы и очищаем HTML-теги
+                clean_text = re.sub(r"<br\s*/?>", " ", raw_html)
+                clean_text = re.sub(r"<[^>]+>", "", clean_text)
+                clean_text = html.unescape(clean_text).strip()
+                clean_text = re.sub(r"\s+", " ", clean_text)
+
+                if len(clean_text) < 35:
+                    continue
+
+                # Проверяем дату публикации
+                is_recent = True
+                if time_m:
+                    try:
+                        dt_str = time_m.group(1)
+                        pub_dt = datetime.datetime.fromisoformat(dt_str)
+                        if pub_dt < cutoff:
+                            is_recent = False
+                    except Exception:
+                        pass
+
+                if is_recent:
+                    posts.append(clean_text[:320])
         except Exception as e:
-            print(f"Ошибка RSS {feed_url}: {e}")
+            print(f"Ошибка чтения канала {url}: {e}")
 
-    return news_items[:limit]
+    # Берем самые свежие посты (в конце страницы Telegram находятся самые новые сообщения)
+    recent_posts = list(reversed(posts))[:limit]
+    print(f"Найдено свежих постов в @kinopoisk_soon: {len(recent_posts)}")
+    return recent_posts
 
 
-def generate_digest_text(celebrities, news):
-    """Генерация с контролем длины и добавлением фирменной ссылки."""
-    client = genai.Client(api_key=GEMINI_KEY)
+def generate_digest_text(celebrities, news_posts):
+    """Быстрый прямой запрос к Gemini REST API (без 3-минутных зависаний SDK)."""
     now = get_msk_now()
     date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
 
-    celebs_text = "\n".join([f"- {c['name']} ({c['age']} {age_word(c['age'])}) - {c['movies']}" for c in celebrities])
-    news_text = "\n".join([f"- {n['title']}: {n['summary']}" for n in news])
+    celebs_text = "\n".join(
+        [f"- {c['name']} ({c['age']} {age_word(c['age'])}) - {c['movies']}" for c in celebrities]
+    )
+    news_text = "\n".join([f"- {p}" for p in news_posts])
 
     prompt = f"""
-Ты — редактор Telegram-канала о кино. Напиши ежедневный пост СТРОГО по шаблону ниже.
+Ты — редактор авторского Telegram-канала о кино. Составь ежедневный пост строго по шаблону ниже на основе свежих постов из канала Кинопоиска.
 
 ДАТА: {date_str}
 
-НОВОСТИ ЗА 24 ЧАСА (выбери ровно 3 самые интересные):
+СВЕЖИЕ ПОСТЫ ИЗ КАНАЛА KINOPOISK_SOON (выбери РОВНО 3 самые интересные, громкие и конкретные новости о фильмах, сериалах, актерах или трейлерах):
 {news_text}
 
-ИМЕНИННИКИ:
+ИМЕНИННИКИ ДНЯ (перечисли ВСЕХ 4 человек строго по списку, никого не пропускай!):
 {celebs_text}
 
-СТРОГИЙ ШАБЛОН ОТВЕТА (используй только теги <b>, <i>, <u>, <a>):
+СТРОГИЙ ШАБЛОН ОТВЕТА (используй только HTML-теги Telegram <b>, <i>, <u>, <a>):
 
 🗓 Кинодень: {date_str}
 
 — Новостной дайджест:
-• <b>[Краткая суть новости].</b> [Короткое дополнение].
-• <b>[Краткая суть новости].</b> [Короткое дополнение].
-• <b>[Краткая суть новости].</b> [Короткое дополнение].
+• <b>[Главный факт первой новости в 4-7 словах].</b> [Одно короткое предложение с деталями].
+• <b>[Главный факт второй новости в 4-7 словах].</b> [Одно короткое предложение с деталями].
+• <b>[Главный факт третьей новости в 4-7 словах].</b> [Одно короткое предложение с деталями].
 
 — Именинники дня:
 • <u>[Имя Фамилия] (<i>[возраст: год/года/лет]</i>)</u> - [фильмы в кавычках «»]
 
 📰 <a href="https://t.me/vestnikkino">Киновестник</a>
 
-ТРЕБОВАНИЯ:
-1. Каждая новость — строго 1-2 коротких предложения.
-2. В конце обязательно поставь строку: 📰 <a href="https://t.me/vestnikkino">Киновестник</a>
-3. ВЕСЬ ТЕКСТ ПОСТА ДОЛЖЕН БЫТЬ МАКСИМУМ 850 СИМВОЛОВ (это критично для лимита Telegram).
+ЖЕСТКИЕ ПРАВИЛА:
+1. В блоке "Именинники дня" выведи ВСЕХ переданных актеров (все 4 строчки!).
+2. Не бери рекламные посты, конкурсы или общие подборки — выбирай только четкие новости о конкретных фильмах, сериалах и звездах.
+3. Весь текст поста должен быть строго до 850 символов!
 """
 
-    models = ["gemini-3.8-flash", "gemini-2.5-flash"]
-    for m in models:
+    # Прямой HTTP-вызов к Gemini API с жестким таймаутом 12 секунд (никаких долгих зависаний!)
+    models = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
+    for model_name in models:
         try:
-            resp = client.models.generate_content(model=m, contents=prompt)
-            if resp and resp.text:
-                return resp.text.strip()
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_KEY}"
+            payload = {"contents": [{"parts": [{"text": prompt}]}]}
+            resp = requests.post(url, json=payload, timeout=12)
+            if resp.status_code == 200:
+                data = resp.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                # Очищаем случайные markdown-блоки, если модель их добавила
+                text = text.replace("```html", "").replace("```", "").strip()
+                return text
+            else:
+                print(f"Модель {model_name} вернула код {resp.status_code}, переключаемся...")
         except Exception as e:
-            print(f"Ошибка {m}: {e}")
+            print(f"Таймаут модели {model_name}: {e}")
 
-    # Запасной генератор, если Gemini не ответил
+    # Моментальный резервный сборщик, если серверы Google перегружены
     lines = [f"🗓 Кинодень: {date_str}", "", "— Новостной дайджест:"]
-    for item in news[:3]:
-        lines.append(f"• <b>{item['title'].rstrip('.')}.</b>")
+    for post in news_posts[:3]:
+        first_sent = post.split(".")[0].strip()
+        lines.append(f"• <b>{first_sent}.</b>")
     lines.append("")
     lines.append("— Именинники дня:")
     for c in celebrities:
@@ -224,8 +331,6 @@ def generate_digest_text(celebrities, news):
 
 
 def send_to_telegram(text, collage_bytes):
-    """Гарантированная отправка фото с подписью."""
-    # Жесткое ограничение подписи Telegram
     if len(text) > 1024:
         text = text[:1020] + "..."
 
@@ -233,12 +338,11 @@ def send_to_telegram(text, collage_bytes):
         url = f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto"
         files = {"photo": ("collage.jpg", collage_bytes, "image/jpeg")}
         data = {"chat_id": TG_CHAT_ID, "caption": text, "parse_mode": "HTML"}
-        resp = requests.post(url, data=data, files=files, timeout=25)
-        print("Отправка фото:", resp.status_code, resp.text)
+        resp = requests.post(url, data=data, files=files, timeout=20)
+        print("Отправка фото в Telegram:", resp.status_code)
         if resp.status_code == 200:
             return
 
-    # Если отправка с фото не удалась — шлем текстом
     url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
     data = {"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"}
     requests.post(url, data=data, timeout=15)
@@ -248,24 +352,26 @@ if __name__ == "__main__":
     t0 = time.time()
     print("1. Ищем именинников...")
     celebs = get_birthday_actors(limit=4)
-    print(f"Именинники: {[c['name'] for c in celebs]} ({round(time.time() - t0, 1)}с)")
+    print(f"Именинники ({len(celebs)}): {[c['name'] for c in celebs]} [{round(time.time() - t0, 1)}с]")
 
     t1 = time.time()
-    print("2. Собираем коллаж...")
+    print("2. Собираем коллаж из 4 фото...")
     urls = [c["photo_url"] for c in celebs if c.get("photo_url")]
     collage = create_collage(urls)
-    print(f"Коллаж готов ({round(time.time() - t1, 1)}с)")
+    print(f"Коллаж готов [{round(time.time() - t1, 1)}с]")
 
     t2 = time.time()
-    print("3. Новости за 24ч...")
-    news = get_cinema_news()
-    print(f"Новостей собрано: {len(news)} ({round(time.time() - t2, 1)}с)")
+    print("3. Парсим канал @kinopoisk_soon...")
+    news = get_telegram_channel_news()
+    for idx, n in enumerate(news[:4], 1):
+        print(f"  Пост {idx}: {n[:90]}...")
+    print(f"Парсинг ТГ завершен [{round(time.time() - t2, 1)}с]")
 
     t3 = time.time()
-    print("4. Генерация текста...")
+    print("4. Генерируем дайджест...")
     post = generate_digest_text(celebs, news)
-    print(f"Текст сгенерирован ({round(time.time() - t3, 1)}с)")
+    print(f"Текст готов [{round(time.time() - t3, 1)}с]\n\n{post}\n")
 
-    print("5. Отправка в Telegram...")
+    print("5. Отправляем в Telegram...")
     send_to_telegram(post, collage)
-    print(f"Успех! Общее время работы: {round(time.time() - t0, 1)} секунд.")
+    print(f"Готово! Общее время: {round(time.time() - t0, 1)} сек.")
