@@ -193,7 +193,7 @@ def fetch_tmdb_actor(query_en, birth_year, now_year):
 
         if results and results[0].get("profile_path"):
             p = results[0]
-            if p.get("popularity", 0) < 3.0:
+            if p.get("popularity", 0) < 5.0:
                 return None
 
             known = [
@@ -227,6 +227,7 @@ def fetch_tmdb_actor(query_en, birth_year, now_year):
 
 
 def get_birthday_actors(limit=4):
+    """Проверяет всех ключевых актеров дня без отсечения 1950–1975 годов."""
     now = get_msk_now()
     en_page = f"{MONTHS_EN[now.month]}_{now.day}"
     celebrities = []
@@ -236,7 +237,7 @@ def get_birthday_actors(limit=4):
         resp = requests.get(
             "https://en.wikipedia.org/w/api.php",
             params={"action": "parse", "page": en_page, "prop": "wikitext", "format": "json"},
-            headers={"User-Agent": "CinemaBot/11.0"},
+            headers={"User-Agent": "CinemaBot/12.0"},
             timeout=8,
         ).json()
         wikitext = resp.get("parse", {}).get("wikitext", {}).get("*", "")
@@ -254,7 +255,7 @@ def get_birthday_actors(limit=4):
             low = line.lower()
             if (
                 line.startswith("*")
-                and any(role in low for role in ("actor", "actress", "director", "filmmaker", "screenwriter"))
+                and any(role in low for role in ("actor", "actress", "director", "filmmaker"))
                 and "died" not in low
                 and "(d." not in low
             ):
@@ -268,9 +269,9 @@ def get_birthday_actors(limit=4):
                             candidates.append((label or clean_target, byear))
                             break
 
-        print(f"Найдено кандидатов в Wiki: {len(candidates)}")
-        candidates.reverse()
-        for en_name, byear in candidates[:45]:
+        print(f"Всего найдено кандидатов в Wiki: {len(candidates)}")
+        # Проверяем до 90 кандидатов, чтобы гарантированно захватить звезд 1955–1985 годов
+        for en_name, byear in candidates[-90:]:
             info = fetch_tmdb_actor(en_name, byear, now.year)
             if info and info["id"] not in seen_ids:
                 seen_ids.add(info["id"])
@@ -321,14 +322,12 @@ def create_collage(photo_urls):
 
 
 def format_fallback_news_line(text):
+    """Оставляет ровно одно предложение с сохранением кликабельной ссылки."""
     linked = re.sub(r'(\S+)\s*\((https?://[^\s\)]+)\)', r'<a href="\2">\1</a>', text.strip())
     match = re.search(r"(?<=[а-яёa-z>»]{2})[.!?]\s+", linked)
     if match:
         first = linked[:match.start() + 1].strip()
-        rest = linked[match.end():].strip()
-        rest_m = re.search(r"(?<=[а-яёa-z>»]{2})[.!?](\s+|$)", rest)
-        second = rest[:rest_m.start() + 1].strip() if rest_m else ""
-        return f"<b>{first}</b> {second}".strip()
+        return f"<b>{first}</b>"
     return f"<b>{linked}</b>"
 
 
@@ -357,9 +356,9 @@ def generate_digest_text(celebrities, selected_news):
 🗓 Кинодень: {date_str}
 
 — Новостной дайджест:
-• <b>[Первое предложение — главная суть].</b> [Второе короткое предложение с деталями].
-• <b>[Первое предложение — главная суть].</b> [Второе короткое предложение с деталями].
-• <b>[Первое предложение — главная суть].</b> [Второе короткое предложение с деталями].
+• <b>[Новость 1 в одно емкое предложение].</b>
+• <b>[Новость 2 в одно емкое предложение].</b>
+• <b>[Новость 3 в одно емкое предложение].</b>
 
 — Именинники дня:
 • <u>[Имя Фамилия] (<i>[возраст: год/года/лет]</i>)</u> - [фильмы в кавычках «»]
@@ -367,10 +366,10 @@ def generate_digest_text(celebrities, selected_news):
 📰 <a href="https://t.me/vestnikkino">Киновестник</a>
 
 ПРАВИЛА:
-1. Выведи ровно {len(selected_news)} новости из списка выше. Никогда не обрывай предложения на инициалах!
-2. ОБЯЗАТЕЛЬНО: Если в тексте новости есть ссылка в скобках (http...), сделай соответствующее слово (например, "тизере", "трейлер", "источник") кликабельным через тег <a href="URL">слово</a>. Никогда не теряй ссылку!
-3. Выведи всех именинников из списка.
-4. Общая длина — строго до 850 символов.
+1. Выведи ровно {len(selected_news)} новости. Каждая новость — СТРОГО ОДНО короткое предложение (до 110 символов, без вторых предложений!).
+2. ОБЯЗАТЕЛЬНО: Если в тексте новости есть ссылка в скобках (http...), встрой её внутрь этого предложения через <a href="URL">слово</a> (например, "в тизере", "сыграют", "сообщает Deadline").
+3. ОБЯЗАТЕЛЬНО выведи ВСЕХ {len(celebrities)} именинников из списка и подпись «Киновестник» в самом низу.
+4. Общий объем видимого текста — не более 650 символов.
 """
 
     models = [
@@ -410,10 +409,11 @@ def generate_digest_text(celebrities, selected_news):
 
 
 def send_to_telegram(text, collage_bytes):
-    if len(text) > 1024:
-        text = text[:1020] + "..."
+    # Считаем длину только видимого текста (без HTML-тегов и URL), как считает Telegram
+    visible_text = re.sub(r"<[^>]+>", "", text)
+    print(f"Длина видимого текста: {len(visible_text)} симв. (с HTML: {len(text)})")
 
-    if collage_bytes:
+    if collage_bytes and len(visible_text) <= 1024:
         url = f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto"
         files = {"photo": ("collage.jpg", collage_bytes, "image/jpeg")}
         data = {"chat_id": TG_CHAT_ID, "caption": text, "parse_mode": "HTML"}
