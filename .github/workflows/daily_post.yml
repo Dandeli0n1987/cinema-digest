@@ -41,6 +41,9 @@ jobs:
       DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
       STATE_FILE: state.json
       TZ: Europe/Moscow
+      # Необязательные настройки отбора (Settings → Variables → Actions):
+      MIN_NEWS_VIEWS: ${{ vars.MIN_NEWS_VIEWS }}
+      NEWS_MAX_AGE_HOURS: ${{ vars.NEWS_MAX_AGE_HOURS }}
 
     steps:
       - name: Скачивание кода

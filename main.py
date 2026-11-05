@@ -26,6 +26,7 @@ import html
 import io
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -173,10 +174,23 @@ class Config:
     state_file: Path
     force: bool
     dry_run: bool
+    min_news_views: int
+    news_max_age_hours: int
 
 
 def _env_bool(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        LOG.warning("Некорректное значение %s=%r, использую %s", name, raw, default)
+        return default
 
 
 def _require_env(name: str) -> str:
@@ -209,6 +223,8 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         state_file=Path(os.getenv("STATE_FILE", "state.json")),
         force=force or _env_bool("FORCE"),
         dry_run=dry_run or _env_bool("DRY_RUN"),
+        min_news_views=_env_int("MIN_NEWS_VIEWS", 0),
+        news_max_age_hours=_env_int("NEWS_MAX_AGE_HOURS", 24),
     )
 
 
@@ -331,11 +347,11 @@ def clean_words(text: str) -> set[str]:
     }
 
 
-def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
-    """Похожесть по Жаккару + совпадение названий в «кавычках»."""
+def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str | None:
+    """Возвращает описание похожести или None."""
     words_a = clean_words(text)
     if not words_a:
-        return False
+        return None
 
     quotes_a = {quote.strip().lower() for quote in QUOTE_RE.findall(text)}
 
@@ -350,13 +366,18 @@ def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
 
         jaccard = len(intersection) / len(words_a | words_b)
         if jaccard >= threshold:
-            return True
+            return f"Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
         quotes_b = {quote.strip().lower() for quote in QUOTE_RE.findall(existing)}
         if quotes_a & quotes_b and jaccard >= 0.25:
-            return True
+            return f"общий тайтл + Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
-    return False
+    return None
+
+
+def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
+    """Похожесть по Жаккару + совпадение названий в «кавычках»."""
+    return duplicate_reason(text, existing_texts, threshold) is not None
 
 
 def visible_length(text: str) -> int:
@@ -412,6 +433,8 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
     cutoff = time.time() - 86_400
     highest_update_id = 0
     news: list[str] = []
+    stats = {"всего": 0, "чужой чат": 0, "старое": 0, "бот": 0, "не в allowlist": 0,
+             "короткое": 0, "дубль": 0, "принято": 0}
 
     try:
         response = SESSION.get(
@@ -427,30 +450,53 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
         LOG.warning("Не удалось прочитать сообщения из чата: %s", describe_error(exc))
         return news, 0
 
+    stats["всего"] = len(updates)
     for update in updates:
         highest_update_id = max(highest_update_id, int(update.get("update_id", 0)))
         message = update.get("message") or {}
         chat_id = str((message.get("chat") or {}).get("id", ""))
         if chat_id != str(cfg.tg_chat_id):
+            stats["чужой чат"] += 1
             continue
         if int(message.get("date", 0)) < cutoff:
+            stats["старое"] += 1
             continue
 
         sender = message.get("from") or {}
         if sender.get("is_bot"):
+            stats["бот"] += 1
             continue
         if cfg.allowed_user_ids and sender.get("id") not in cfg.allowed_user_ids:
+            stats["не в allowlist"] += 1
             continue
 
         text = (message.get("text") or message.get("caption") or "").strip()
         if len(text) <= 10 or text.startswith("/"):
+            stats["короткое"] += 1
             continue
 
         text = strip_tags(text)
-        if is_duplicate(text, news):
+        reason = duplicate_reason(text, news)
+        if reason:
+            stats["дубль"] += 1
+            LOG.info("Сообщение пропущено (дубль: %s): %s", reason, text[:80])
             continue
+
+        stats["принято"] += 1
+        LOG.info(
+            "Сообщение принято (автор %s, %s симв.): %s",
+            sender.get("id"),
+            len(text),
+            text[:100],
+        )
         news.append(text[:300])
 
+    LOG.info(
+        "Личные сообщения: %s | принято %s, чужой чат %s, старое %s, бот %s, "
+        "не в allowlist %s, короткое %s, дубль %s",
+        stats["всего"], stats["принято"], stats["чужой чат"], stats["старое"],
+        stats["бот"], stats["не в allowlist"], stats["короткое"], stats["дубль"],
+    )
     return news, (highest_update_id + 1 if highest_update_id else 0)
 
 
@@ -469,7 +515,16 @@ def ack_updates(cfg: Config, offset: int) -> None:
 
 def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]:
     posts: list[dict] = []
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=24)
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
+    stats = {"всего": 0, "старое": 0, "короткое": 0, "стоп-слово": 0, "дубль": 0,
+             "мало просмотров": 0, "принято": 0}
+
+    LOG.info(
+        "Канал: окно %s ч, минимум просмотров %s",
+        cfg.news_max_age_hours,
+        cfg.min_news_views or "без ограничения",
+    )
 
     try:
         response = SESSION.get(cfg.channel_url, timeout=10)
@@ -479,6 +534,7 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
         LOG.warning("Не удалось прочитать канал: %s", describe_error(exc))
         return []
 
+    stats["всего"] = max(0, len(blocks) - 1)
     for block in blocks[1:]:
         text_match = re.search(
             r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
@@ -499,7 +555,10 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
             continue
         if published.tzinfo is None:
             published = published.replace(tzinfo=dt.timezone.utc)
+
+        age_hours = max(0.0, (now_utc - published).total_seconds() / 3600)
         if published < cutoff:
+            stats["старое"] += 1
             continue
 
         raw_html = text_match.group(1)
@@ -512,19 +571,63 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
             text,
         )
         text = strip_tags(text)
+        views = parse_views(views_match.group(1)) if views_match else 0
+
         if len(text) < 40:
-            continue
-        if any(pattern.search(text) for pattern in SKIP_PATTERNS):
-            continue
-        if is_duplicate(text, exclude_news) or is_duplicate(
-            text, [post["text"] for post in posts]
-        ):
+            stats["короткое"] += 1
             continue
 
-        views = parse_views(views_match.group(1)) if views_match else 0
-        posts.append({"text": text[:320], "views": views})
+        matched = next((pattern for pattern in SKIP_PATTERNS if pattern.search(text)), None)
+        if matched:
+            stats["стоп-слово"] += 1
+            LOG.info(
+                "Пропуск новости (стоп-слово %s): %s", matched.pattern, text[:80]
+            )
+            continue
+
+        reason = duplicate_reason(text, exclude_news) or duplicate_reason(
+            text, [post["text"] for post in posts]
+        )
+        if reason:
+            stats["дубль"] += 1
+            LOG.info("Пропуск новости (дубль: %s): %s", reason, text[:80])
+            continue
+
+        if cfg.min_news_views and views < cfg.min_news_views:
+            stats["мало просмотров"] += 1
+            LOG.info(
+                "Пропуск новости (просмотров %s < %s): %s",
+                views,
+                cfg.min_news_views,
+                text[:80],
+            )
+            continue
+
+        stats["принято"] += 1
+        LOG.info(
+            "Новость принята: views=%s, возраст=%.1f ч, %s симв.: %s",
+            views,
+            age_hours,
+            len(text),
+            text[:100],
+        )
+        posts.append({"text": text[:320], "views": views, "age_hours": age_hours})
 
     posts.sort(key=lambda post: post["views"], reverse=True)
+    LOG.info(
+        "Канал: всего %s | принято %s, старое %s, короткое %s, стоп-слово %s, "
+        "дубль %s, мало просмотров %s",
+        stats["всего"], stats["принято"], stats["старое"], stats["короткое"],
+        stats["стоп-слово"], stats["дубль"], stats["мало просмотров"],
+    )
+    for index, post in enumerate(posts[:limit], 1):
+        LOG.info(
+            "Кандидат №%s: views=%s, возраст=%.1f ч: %s",
+            index,
+            post["views"],
+            post["age_hours"],
+            post["text"][:110],
+        )
     return [post["text"] for post in posts[:limit]]
 
 
@@ -543,6 +646,74 @@ def tmdb_auth(cfg: Config) -> tuple[dict, dict]:
     return headers, params
 
 
+def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str:
+    """Выбирает фильмы по billing order и голосам, а не случайный known_for."""
+    picked: list[tuple[str, int, int]] = []
+    used: set = set()
+
+    def collect(movies, default_order: int, multiplier: float):
+        result = []
+        for movie in movies:
+            title = movie.get("title") or movie.get("original_title")
+            if not title:
+                continue
+            votes = int(movie.get("vote_count") or 0)
+            raw_order = movie.get("order")
+            order = default_order if raw_order is None else int(raw_order)
+            popularity = float(movie.get("popularity") or 0)
+            if votes < 100 or order > 8:
+                continue
+            collection = (movie.get("belongs_to_collection") or {}).get("id")
+            key = collection if collection else f"movie:{movie.get('id', title)}"
+            score = (9 - min(order, 8)) * (math.log10(votes + 10) ** 2) * (
+                1 + popularity / 5000
+            )
+            result.append((score * multiplier, title, order, votes, key))
+        result.sort(key=lambda item: item[0], reverse=True)
+        return result
+
+    def take(scored) -> None:
+        for _, title, order, votes, key in scored:
+            if key in used or title in {item[0] for item in picked}:
+                continue
+            used.add(key)
+            picked.append((title, order, votes))
+            if len(picked) >= limit:
+                return
+
+    take(collect(credits.get("cast", []), 99, 1.0))
+    if len(picked) < limit:
+        directors = [
+            movie for movie in credits.get("crew", []) if movie.get("job") == "Director"
+        ]
+        take(collect(directors, 0, 1.5))
+
+    if len(picked) < limit:
+        for movie in known_for:
+            title = movie.get("title") or movie.get("name")
+            if not title or title in {item[0] for item in picked}:
+                continue
+            picked.append((title, -1, int(movie.get("vote_count") or 0)))
+            if len(picked) >= limit:
+                break
+
+    if not picked:
+        LOG.info("Фильмы для %s: нет подходящих, ставлю «Кино»", actor_name)
+        return "«Кино»"
+
+    LOG.info(
+        "Фильмы для %s: %s",
+        actor_name,
+        "; ".join(
+            f"«{title}» (order {order}, {votes} голосов)"
+            if order >= 0
+            else f"«{title}» (из known_for, {votes} голосов)"
+            for title, order, votes in picked
+        ),
+    )
+    return ", ".join(f"«{title}»" for title, _, _ in picked)
+
+
 def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
     name = re.sub(r"\s*\([^)]*\)\s*$", "", query).strip()
     if not name:
@@ -558,42 +729,63 @@ def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
         )
         results = [person for person in data.get("results", []) if person.get("profile_path")]
         if not results:
+            LOG.info("TMDB: %s — не найден или без фото", name)
             return None
 
         person = results[0]
         popularity = float(person.get("popularity", 0) or 0)
         if popularity < MIN_POPULARITY:
+            LOG.info(
+                "TMDB: %s — popularity %.1f < %.1f, пропускаю",
+                name,
+                popularity,
+                MIN_POPULARITY,
+            )
             return None
 
-        known = [
-            movie.get("title") or movie.get("name")
-            for movie in person.get("known_for", [])
-            if movie.get("title") or movie.get("name")
-        ]
-        known = [title for title in known if title][:2]
+        details: dict = {}
+        try:
+            details = get_json(
+                f"{TMDB_API}/person/{person['id']}",
+                params={
+                    **auth_params,
+                    "language": "ru-RU",
+                    "append_to_response": "movie_credits",
+                },
+                headers=headers,
+                timeout=8,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("TMDB credits (%s): %s", name, describe_error(exc))
 
         display_name = person.get("name", name)
-        if not re.search(r"[а-яё]", display_name, re.IGNORECASE):
-            try:
-                details = get_json(
-                    f"{TMDB_API}/person/{person['id']}",
-                    params={**auth_params, "language": "ru-RU"},
-                    headers=headers,
-                    timeout=5,
-                )
-                for alias in details.get("also_known_as", []):
-                    if re.search(r"[а-яё]", alias, re.IGNORECASE):
-                        display_name = alias
-                        break
-            except Exception as exc:  # noqa: BLE001
-                LOG.debug("Не удалось получить имя по-русски: %s", describe_error(exc))
+        for alias in details.get("also_known_as") or []:
+            if re.search(r"[а-яё]", alias, re.IGNORECASE):
+                display_name = alias
+                break
+
+        movies = pick_films(
+            details.get("movie_credits") or {},
+            person.get("known_for") or [],
+            display_name,
+        )
+        age = max(0, now_year - birth_year)
+        LOG.info(
+            "Именинник: %s (id %s), popularity %.1f, %s %s, фильмы: %s",
+            display_name,
+            person["id"],
+            popularity,
+            age,
+            age_word(age),
+            movies,
+        )
 
         return {
             "id": person["id"],
             "name": display_name,
-            "age": max(0, now_year - birth_year),
+            "age": age,
             "popularity": popularity,
-            "movies": ", ".join(f"«{title}»" for title in known) or "«Кино»",
+            "movies": movies,
             "photo_url": f"https://image.tmdb.org/t/p/w780{person['profile_path']}",
         }
     except Exception as exc:  # noqa: BLE001
@@ -745,6 +937,12 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
         selected = stratify_candidates(
             dedupe_candidates(wikidata_candidates + wiki_candidates), 60
         )
+
+    LOG.info(
+        "Проверяю %s кандидатов (имя, год рождения): %s",
+        len(selected),
+        ", ".join(f"{name} ({year})" for name, year in selected[:30]),
+    )
 
     people: list[dict] = []
     with ThreadPoolExecutor(max_workers=6) as executor:
@@ -1145,9 +1343,20 @@ def main(argv=None) -> int:
         return 0
 
     LOG.info("Собираем дайджест за %s", today)
+    LOG.info(
+        "Критерии: новости — окно %s ч, минимум просмотров %s, сортировка по просмотрам; "
+        "именинники — живые, родились в этот день, popularity TMDB ≥ %s",
+        cfg.news_max_age_hours,
+        cfg.min_news_views or "без ограничения",
+        MIN_POPULARITY,
+    )
 
     celebrities = get_birthday_actors(cfg, now)
-    LOG.info("Именинники: %s", [person["name"] for person in celebrities] or "нет")
+    LOG.info(
+        "Итоговые именинники (%s): %s",
+        len(celebrities),
+        [person["name"] for person in celebrities] or "нет",
+    )
 
     collage = create_collage(
         [person["photo_url"] for person in celebrities if person.get("photo_url")]
@@ -1163,6 +1372,8 @@ def main(argv=None) -> int:
                 break
 
     LOG.info("Новостей: %s", len(final_news))
+    for index, item in enumerate(final_news, 1):
+        LOG.info("Итоговая новость %s: %s", index, item[:150])
 
     if not final_news and not celebrities:
         raise RuntimeError("Не удалось собрать ни новостей, ни именинников")
