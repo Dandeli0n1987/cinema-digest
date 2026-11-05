@@ -131,6 +131,29 @@ STOP_WORDS = frozenset(
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]{4,}")
 QUOTE_RE = re.compile(r"«([^»]{2,})»")
 
+# Признаки того, что модель «проговорилась»: эхо правил, заглушки шаблона,
+# счётчик символов, Markdown вместо HTML. Такой текст в канал не уходит.
+JUNK_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+    for pattern in (
+        r"\[\s*новость",
+        r"\[\s*имя",
+        r"\[\s*возраст",
+        r"\[\s*url",
+        r"\[\s*фильмы",
+        r"\[\s*дата",
+        r"check\s*limit",
+        r"^\s*\*\s*check",
+        r"\(\d+\s*(?:chars?|символ\w*)\)",
+        r"^шаблон\s*:",
+        r"^правила\s*:",
+        r"^дата\s*:",
+        r"^новость\s*\d+\s*:",
+        r"```",
+        r"\*\*",
+    )
+)
+
 
 # ---------------------------------------------------------------------------
 # Конфигурация
@@ -340,6 +363,39 @@ def visible_length(text: str) -> int:
     """Telegram считает UTF-16 code units, поэтому emoji весит 2."""
     visible = re.sub(r"<[^>]+>", "", text)
     return len(visible.encode("utf-16-le")) // 2
+
+
+def validate_digest_text(text: str, news_count: int, celebrities_count: int) -> list[str]:
+    """Возвращает список причин, почему ответ модели нельзя публиковать."""
+    reasons: list[str] = []
+    lowered = text.lower()
+
+    for index, pattern in enumerate(JUNK_PATTERNS):
+        if pattern.search(lowered):
+            reasons.append(f"мусорный фрагмент №{index + 1}")
+
+    if "кинодень" not in lowered:
+        reasons.append("нет заголовка с датой")
+    if text.count("•") < max(news_count, 1) and news_count:
+        reasons.append(f"мало пунктов новостей ({text.count('•')} < {news_count})")
+    if celebrities_count and "именинники" not in lowered:
+        reasons.append("нет блока именинников")
+    if visible_length(text) > 1024:
+        reasons.append(f"слишком длинный ({visible_length(text)} > 1024)")
+    return reasons
+
+
+def finalize_llm_text(text: str, date_str: str) -> str:
+    """Убирает лишние кавычки-обёртки, достраивает заголовок и подпись."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        text = text[1:-1].strip()
+
+    if "кинодень" not in text.lower():
+        text = f"🗓 Кинодень: {date_str}\n\n{text}"
+    if "vestnikkino" not in text.lower():
+        text += '\n\n📰 <a href="https://t.me/vestnikkino">Киновестник</a>'
+    return text.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -824,6 +880,9 @@ def build_prompt(now: dt.datetime, celebrities, selected_news) -> str:
     lines = [
         "Ты — редактор Telegram-канала о кино. Оформи дайджест строго по переданным данным.",
         "",
+        "Формат вывода: чистый HTML для Telegram (теги <b>, <i>, <u>, <a>)."
+        " Никакого Markdown, никаких звёздочек.",
+        "",
         f"ДАТА: {date_str}",
         "",
     ]
@@ -883,6 +942,12 @@ def build_prompt(now: dt.datetime, celebrities, selected_news) -> str:
     lines.append(f"{rule}. Не добавляй факты, которых нет в данных. Не меняй имена и возрасты.")
     rule += 1
     lines.append(f"{rule}. Видимый текст — не более {MAX_VISIBLE_CHARS} символов.")
+    rule += 1
+    lines.append(
+        f"{rule}. В ответе — ТОЛЬКО готовый пост, без единого другого слова: без пояснений,"
+        " без подсчёта символов, без цитирования правил и шаблона, без Markdown."
+        " Пост начинается строкой «🗓 Кинодень: …» и заканчивается ссылкой на «Киновестник»."
+    )
     return "\n".join(lines)
 
 
@@ -890,7 +955,7 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
     headers = {"x-goog-api-key": cfg.gemini_key, "Content-Type": "application/json"}
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 1024},
+        "generationConfig": {"temperature": 0.35, "maxOutputTokens": 1200},
     }
 
     for model in cfg.models:
@@ -938,18 +1003,40 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
 
 
 def generate_digest_text(cfg: Config, now: dt.datetime, celebrities, selected_news) -> str:
+    date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
     prompt = build_prompt(now, celebrities, selected_news)
+
     generated = call_gemini(cfg, prompt)
     if generated:
-        if visible_length(generated) <= 1024:
-            LOG.info("Текст сгенерирован через Gemini")
-            return generated
+        reasons = validate_digest_text(generated, len(selected_news), len(celebrities))
+        if not reasons:
+            LOG.info("Текст сгенерирован через Gemini и прошёл проверку")
+            return finalize_llm_text(generated, date_str)
+
         LOG.warning(
-            "Gemini вернул слишком длинный текст (%s символов), собираю локально",
-            visible_length(generated),
+            "Ответ Gemini отбракован (%s), пробую перегенерацию", "; ".join(reasons)
         )
+        repair_prompt = (
+            prompt
+            + "\n\nВАЖНО: твой прошлый ответ был отбракован по причинам: "
+            + "; ".join(reasons)
+            + "\nВерни ТОЛЬКО готовый пост по ШАБЛОНУ: со всеми новостями, со всеми"
+            " именинниками, заголовком «🗓 Кинодень: …» и подписью «Киновестник»."
+            " Никаких пояснений и подсчёта символов. Используй HTML-теги, не Markdown."
+        )
+        repaired = call_gemini(cfg, repair_prompt)
+        if repaired:
+            reasons = validate_digest_text(repaired, len(selected_news), len(celebrities))
+            if not reasons:
+                LOG.info("Повторная генерация прошла проверку")
+                return finalize_llm_text(repaired, date_str)
+            LOG.warning(
+                "Повторный ответ тоже отбракован (%s), собираю текст локально",
+                "; ".join(reasons),
+            )
     else:
         LOG.warning("Все модели Gemini недоступны, собираю текст локально")
+
     return build_fallback_digest(now, celebrities, selected_news)
 
 
