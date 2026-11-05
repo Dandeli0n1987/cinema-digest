@@ -7,7 +7,6 @@ import datetime
 import requests
 from PIL import Image, ImageOps
 
-# Безопасная подгрузка .env для локального запуска в VS Code (на GitHub не мешает)
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -96,7 +95,6 @@ def is_duplicate(text, existing_texts):
 
 
 def get_user_submitted_news():
-    """Считывает новости из лички бота за 24ч и очищает очередь через offset."""
     user_news = []
     cutoff_ts = time.time() - 86400
     highest_update_id = 0
@@ -131,7 +129,6 @@ def get_user_submitted_news():
 
 
 def get_top_channel_news(exclude_news, limit=6):
-    """Парсит свежие посты из ТГ-канала с сохранением ссылок и фильтрацией мусора."""
     posts = []
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now_utc - datetime.timedelta(hours=24)
@@ -159,8 +156,11 @@ def get_top_channel_news(exclude_news, limit=6):
 
             raw_html = text_m.group(1)
             clean_text = re.sub(r"<br\s*/?>", " ", raw_html)
-            # Сохраняем ссылки в формате: слово (URL)
-            clean_text = re.sub(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', r'\2 (\1)', clean_text)
+            clean_text = re.sub(
+                r'<a[^>]+href="(https?://[^"]+)"[^>]*>(.*?)</a>',
+                lambda m: m.group(2) if "t.me/kinopoisk_soon" in m.group(1) else f"{m.group(2)} ({m.group(1)})",
+                clean_text
+            )
             clean_text = re.sub(r"<[^>]+>", "", clean_text)
             clean_text = html.unescape(clean_text).strip()
             clean_text = re.sub(r"\s+", " ", clean_text)
@@ -176,7 +176,7 @@ def get_top_channel_news(exclude_news, limit=6):
                 continue
 
             views = parse_views(views_m.group(1)) if views_m else 0
-            posts.append({"text": clean_text[:280], "views": views})
+            posts.append({"text": clean_text[:320], "views": views})
     except Exception as e:
         print(f"Ошибка парсинга канала: {e}")
 
@@ -185,7 +185,6 @@ def get_top_channel_news(exclude_news, limit=6):
 
 
 def fetch_tmdb_actor(query_en, birth_year, now_year):
-    """Ищет актера в TMDB по английскому имени и достает русское имя + известные работы."""
     try:
         url = "https://api.themoviedb.org/3/search/person"
         params = {"api_key": TMDB_KEY, "query": query_en, "language": "ru-RU"}
@@ -194,13 +193,15 @@ def fetch_tmdb_actor(query_en, birth_year, now_year):
 
         if results and results[0].get("profile_path"):
             p = results[0]
+            if p.get("popularity", 0) < 3.0:
+                return None
+
             known = [
                 m.get("title") or m.get("name")
                 for m in p.get("known_for", [])
                 if m.get("title") or m.get("name")
             ]
             display_name = p.get("name", query_en)
-            # Если TMDB вернул имя латиницей, проверяем поле also_known_as на кириллицу
             if re.search(r"[a-zA-Z]", display_name):
                 d_resp = requests.get(
                     f"https://api.themoviedb.org/3/person/{p['id']}",
@@ -226,7 +227,6 @@ def fetch_tmdb_actor(query_en, birth_year, now_year):
 
 
 def get_birthday_actors(limit=4):
-    """Чистый автоматический поиск именинников дня через Wikipedia + TMDB без VIP-списков."""
     now = get_msk_now()
     en_page = f"{MONTHS_EN[now.month]}_{now.day}"
     celebrities = []
@@ -236,15 +236,16 @@ def get_birthday_actors(limit=4):
         resp = requests.get(
             "https://en.wikipedia.org/w/api.php",
             params={"action": "parse", "page": en_page, "prop": "wikitext", "format": "json"},
-            headers={"User-Agent": "CinemaBot/10.0"},
-            timeout=6,
+            headers={"User-Agent": "CinemaBot/11.0"},
+            timeout=8,
         ).json()
         wikitext = resp.get("parse", {}).get("wikitext", {}).get("*", "")
-        
-        if "==Births==" in wikitext:
-            births = wikitext.split("==Births==")[1].split("==")[0]
-        elif "== Births ==" in wikitext:
-            births = wikitext.split("== Births ==")[1].split("==")[0]
+
+        m_start = re.search(r"^==\s*Births\s*==\s*$", wikitext, re.MULTILINE)
+        if m_start:
+            rest = wikitext[m_start.end():]
+            m_end = re.search(r"^==[^=].*?==\s*$", rest, re.MULTILINE)
+            births = rest[:m_end.start()] if m_end else rest
         else:
             births = wikitext
 
@@ -253,7 +254,7 @@ def get_birthday_actors(limit=4):
             low = line.lower()
             if (
                 line.startswith("*")
-                and ("actor" in low or "actress" in low or "director" in low or "filmmaker" in low)
+                and any(role in low for role in ("actor", "actress", "director", "filmmaker", "screenwriter"))
                 and "died" not in low
                 and "(d." not in low
             ):
@@ -262,19 +263,19 @@ def get_birthday_actors(limit=4):
                 if ym and links:
                     byear = int(ym.group(1))
                     for target, label in links:
-                        if not target.strip().isdigit():
-                            candidates.append((label or target, byear))
+                        clean_target = target.strip()
+                        if not clean_target.isdigit() and not any(m in clean_target for m in MONTHS_EN.values()):
+                            candidates.append((label or clean_target, byear))
                             break
 
-        # Берем с конца (более современные актеры) и проверяем до 35 кандидатов
+        print(f"Найдено кандидатов в Wiki: {len(candidates)}")
         candidates.reverse()
-        for en_name, byear in candidates[:35]:
+        for en_name, byear in candidates[:45]:
             info = fetch_tmdb_actor(en_name, byear, now.year)
             if info and info["id"] not in seen_ids:
                 seen_ids.add(info["id"])
                 celebrities.append(info)
 
-        # Сортируем найденных по популярности в TMDB и берем топ-4
         celebrities.sort(key=lambda x: x["popularity"], reverse=True)
     except Exception as e:
         print(f"Ошибка автопоиска Wiki: {e}")
@@ -319,13 +320,16 @@ def create_collage(photo_urls):
     return output
 
 
-def get_first_sentence(text):
-    """Умное выделение первого предложения: не режет текст на инициалах вроде 'Пол У. С.[span_0](start_span)'[span_0](end_span)"""
-    clean = re.sub(r"\s*\(https?://[^\)]+\)", "", text).strip()
-    match = re.search(r"(?<=[а-яёa-z]{2})[.!?]\s+", clean)
+def format_fallback_news_line(text):
+    linked = re.sub(r'(\S+)\s*\((https?://[^\s\)]+)\)', r'<a href="\2">\1</a>', text.strip())
+    match = re.search(r"(?<=[а-яёa-z>»]{2})[.!?]\s+", linked)
     if match:
-        return clean[:match.start() + 1].strip()
-    return clean[:140].rstrip(".") + "."
+        first = linked[:match.start() + 1].strip()
+        rest = linked[match.end():].strip()
+        rest_m = re.search(r"(?<=[а-яёa-z>»]{2})[.!?](\s+|$)", rest)
+        second = rest[:rest_m.start() + 1].strip() if rest_m else ""
+        return f"<b>{first}</b> {second}".strip()
+    return f"<b>{linked}</b>"
 
 
 def generate_digest_text(celebrities, selected_news):
@@ -353,9 +357,9 @@ def generate_digest_text(celebrities, selected_news):
 🗓 Кинодень: {date_str}
 
 — Новостной дайджест:
-• <b>[Суть новости 1].</b> [Короткое дополнение].
-• <b>[Суть новости 2].</b> [Короткое дополнение].
-• <b>[Суть новости 3].</b> [Короткое дополнение].
+• <b>[Первое предложение — главная суть].</b> [Второе короткое предложение с деталями].
+• <b>[Первое предложение — главная суть].</b> [Второе короткое предложение с деталями].
+• <b>[Первое предложение — главная суть].</b> [Второе короткое предложение с деталями].
 
 — Именинники дня:
 • <u>[Имя Фамилия] (<i>[возраст: год/года/лет]</i>)</u> - [фильмы в кавычках «»]
@@ -364,13 +368,17 @@ def generate_digest_text(celebrities, selected_news):
 
 ПРАВИЛА:
 1. Выведи ровно {len(selected_news)} новости из списка выше. Никогда не обрывай предложения на инициалах!
-2. Каждая новость — строго одна емкая строка.
-3. ОБЯЗАТЕЛЬНО: Если в сыром тексте новости есть URL в скобках (http...), встрой его в текст с помощью тега <a href="URL">трейлер / тизер / источник</a>.
-4. Выведи всех именинников из списка.
-5. Общая длина — строго до 850 символов.
+2. ОБЯЗАТЕЛЬНО: Если в тексте новости есть ссылка в скобках (http...), сделай соответствующее слово (например, "тизере", "трейлер", "источник") кликабельным через тег <a href="URL">слово</a>. Никогда не теряй ссылку!
+3. Выведи всех именинников из списка.
+4. Общая длина — строго до 850 символов.
 """
 
-    models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    models = [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite"
+    ]
     for model_name in models:
         for attempt in range(2):
             try:
@@ -379,16 +387,19 @@ def generate_digest_text(celebrities, selected_news):
                 resp = requests.post(url, json=payload, timeout=15)
                 if resp.status_code == 200:
                     text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    print(f"Успешно сгенерировано через {model_name}")
                     return text.replace("```html", "").replace("```", "").strip()
+                else:
+                    print(f"Модель {model_name} вернула статус {resp.status_code}: {resp.text[:120]}")
                 time.sleep(2)
             except Exception as e:
                 print(f"Ошибка {model_name} (попытка {attempt+1}): {e}")
                 time.sleep(2)
 
-    # Умная резервная сборка
+    print("Внимание: все модели недоступны, использую умный резервный сборщик.")
     lines = [f"🗓 Кинодень: {date_str}", "", "— Новостной дайджест:"]
     for p in selected_news:
-        lines.append(f"• <b>{get_first_sentence(p)}</b>")
+        lines.append(f"• {format_fallback_news_line(p)}")
     lines.append("")
     lines.append("— Именинники дня:")
     for c in celebrities:
@@ -409,9 +420,15 @@ def send_to_telegram(text, collage_bytes):
         resp = requests.post(url, data=data, files=files, timeout=20)
         if resp.status_code == 200:
             return
+        print(f"Ошибка отправки фото: {resp.text}")
 
     url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    data = {"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"}
+    data = {
+        "chat_id": TG_CHAT_ID,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True
+    }
     requests.post(url, data=data, timeout=15)
 
 
