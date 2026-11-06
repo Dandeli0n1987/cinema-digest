@@ -288,16 +288,16 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
 # ---------------------------------------------------------------------------
 
 
-def build_session() -> requests.Session:
+def build_session(retries: int = 2) -> requests.Session:
     session = requests.Session()
     session.headers.update(
         {"User-Agent": "CinemaDigestBot/2.0 (+https://github.com/Dandeli0n1987/cinema-digest)"}
     )
     retry = Retry(
-        total=2,
-        connect=2,
-        read=2,
-        status=2,
+        total=retries,
+        connect=retries,
+        read=retries,
+        status=retries,
         backoff_factor=0.8,
         status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=frozenset({"GET"}),
@@ -311,6 +311,9 @@ def build_session() -> requests.Session:
 
 
 SESSION = build_session()
+# Тяжёлый WDQS иногда отвечает по 60 секунд; для необязательного запроса
+# (россияне) лучше быстро сдаться, чем растягивать запуск на несколько минут.
+WDQS_ONCE = build_session(retries=0)
 
 
 def describe_error(exc: BaseException) -> str:
@@ -320,8 +323,8 @@ def describe_error(exc: BaseException) -> str:
     return type(exc).__name__ + (f" (HTTP {status})" if status else "")
 
 
-def get_json(url: str, **kwargs):
-    response = SESSION.get(url, **kwargs)
+def get_json(url: str, *, session=None, **kwargs):
+    response = (session or SESSION).get(url, **kwargs)
     response.raise_for_status()
     return response.json()
 
@@ -879,16 +882,21 @@ def ruwiki_title_from_url(url: str) -> str | None:
 
 
 def get_ruwiki_pageviews(titles) -> dict[str, int]:
-    """Суммарные просмотры статей ru-wiki за 30 дней одним-двумя запросами."""
+    """Суммарные просмотры статей ru-wiki за 30 дней.
+
+    API иногда отдаёт корректные данные только для части пачки: остальные
+    статьи приходят с пустым `pageviews` (выглядит как 0 просмотров). Поэтому
+    нули перепроверяются по одной статье — такой запрос идёт с другим ключом
+    кэша и обычно возвращает реальные числа.
+    """
     titles = [title.strip() for title in titles if title and title.strip()]
     if not titles:
         return {}
 
     result: dict[str, int] = {}
-    # Больше ~20 статей за раз API молча отдаёт нули для части страниц,
-    # поэтому берём маленькими порциями.
-    for start in range(0, len(titles), 10):
-        chunk = titles[start : start + 10]
+    missing: set[str] = set()
+
+    def request(chunk) -> bool:
         try:
             data = get_json(
                 RUWIKI_URL,
@@ -905,35 +913,73 @@ def get_ruwiki_pageviews(titles) -> dict[str, int]:
             )
         except Exception as exc:  # noqa: BLE001
             LOG.warning("ru-wiki просмотры недоступны: %s", describe_error(exc))
-            continue
+            return False
 
-        for page in (data.get("query") or {}).get("pages") or []:
+        query = data.get("query") or {}
+        pages: dict[str, int] = {}
+        for page in query.get("pages") or []:
             title = (page.get("title") or "").strip().lower()
+            if not title:
+                continue
             values = page.get("pageviews") or {}
-            total = sum(value for value in values.values() if isinstance(value, int))
-            if title:
-                result[title] = total
+            pages[title] = sum(
+                value for value in values.values() if isinstance(value, int)
+            )
+            if page.get("missing"):
+                missing.add(title)
 
         # API может нормализовать/редиректить название статьи — связываем с исходным.
         mapping: dict[str, str] = {}
-        for entry in (data.get("query") or {}).get("normalized") or []:
+        for entry in query.get("normalized") or []:
             mapping[str(entry.get("from", "")).strip().lower()] = str(
                 entry.get("to", "")
             ).strip().lower()
-        for entry in (data.get("query") or {}).get("redirects") or []:
+        for entry in query.get("redirects") or []:
             mapping[str(entry.get("from", "")).strip().lower()] = str(
                 entry.get("to", "")
             ).strip().lower()
 
         for original in chunk:
-            key = original.lower()
+            key = original.strip().lower()
             target = key
             for _ in range(5):
                 if target not in mapping:
                     break
                 target = mapping[target]
-            if target in result:
-                result[key] = result[target]
+            if target in pages:
+                result[key] = pages[target]
+        return True
+
+    for start in range(0, len(titles), 10):
+        request(titles[start : start + 10])
+
+    retry = [
+        title
+        for title in titles
+        if result.get(title.strip().lower(), 0) == 0
+        and title.strip().lower() not in missing
+    ]
+    failures = 0
+    for title in retry:
+        if request([title]):
+            failures = 0
+        else:
+            failures += 1
+            if failures >= 2:
+                break
+
+    zero = [
+        title
+        for title in titles
+        if result.get(title.strip().lower(), 0) == 0
+        and title.strip().lower() not in missing
+    ]
+    if zero:
+        LOG.info(
+            "ru-wiki: нулевые просмотры у %s статей: %s",
+            len(zero),
+            ", ".join(zero[:8]),
+        )
     return result
 
 
@@ -1056,9 +1102,10 @@ LIMIT {limit}
 """
     data = get_json(
         WDQS_URL,
+        session=WDQS_ONCE if subject_filter else None,
         params={"query": query, "format": "json"},
         headers={"Accept": "application/sparql-results+json"},
-        timeout=60,
+        timeout=45 if subject_filter else 60,
     )
 
     result: list[dict] = []
