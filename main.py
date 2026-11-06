@@ -1264,6 +1264,50 @@ def stratify_candidates(candidates, total: int = 60) -> list[dict]:
     return result
 
 
+def apply_ru_quota(people: list[dict], limit: int, quota: int) -> list[dict]:
+    """Гарантирует не меньше `quota` россиян, вытесняя наименее известных не-РФ."""
+    final = list(people[:limit])
+    if quota <= 0:
+        return final
+
+    ru_people = [person for person in people if person.get("is_ru")]
+    have_ru = sum(1 for person in final if person.get("is_ru"))
+    chosen = {person["id"] for person in final}
+    changed = False
+
+    for person in ru_people:
+        if have_ru >= quota:
+            break
+        if person["id"] in chosen:
+            continue
+
+        if len(final) < limit:
+            final.append(person)
+        else:
+            # Вытесняем наименее известного не-россиянина, а не просто режем список.
+            spot = next(
+                (
+                    index
+                    for index in range(len(final) - 1, -1, -1)
+                    if not final[index].get("is_ru")
+                ),
+                None,
+            )
+            if spot is None:
+                break
+            chosen.discard(final[spot]["id"])
+            final[spot] = person
+
+        chosen.add(person["id"])
+        have_ru += 1
+        changed = True
+        LOG.info("Квота РФ: добавлен %s (fame %.2f)", person["name"], person["fame"])
+
+    if changed:
+        final.sort(key=lambda person: person["fame"], reverse=True)
+    return final
+
+
 def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[dict]:
     world: list[dict] = []
     ru: list[dict] = []
@@ -1340,21 +1384,7 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
 
     final = ranked[:limit]
     if cfg.ru_quota > 0:
-        ru_people = [person for person in ranked if person.get("is_ru")]
-        have_ru = sum(1 for person in final if person.get("is_ru"))
-        if ru_people and have_ru < cfg.ru_quota:
-            addition = next((person for person in ru_people if person not in final), None)
-            if addition is not None:
-                final.append(addition)
-                while len(final) > limit:
-                    for index in range(len(final) - 1, -1, -1):
-                        if not final[index].get("is_ru"):
-                            final.pop(index)
-                            break
-                    else:
-                        final.pop()
-                final.sort(key=lambda person: person["fame"], reverse=True)
-                LOG.info("Квота РФ: добавлен %s", addition["name"])
+        final = apply_ru_quota(ranked, limit, cfg.ru_quota)
 
     LOG.info(
         "Топ по fame: %s",
