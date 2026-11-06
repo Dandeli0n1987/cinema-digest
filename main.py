@@ -1568,7 +1568,7 @@ def shorten_news_text(text: str, limit: int = 320) -> str:
         return text
 
     window = text[:limit]
-    min_useful = min(120, limit // 2)
+    min_useful = min(90, limit // 2)
     end = -1
     for marker in (". ", "! ", "? ", "… "):
         end = max(end, window.rfind(marker))
