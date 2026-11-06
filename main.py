@@ -101,6 +101,11 @@ RU_COUNTRY_IDS = ("Q159", "Q15180")
 RUWIKI_URL = "https://ru.wikipedia.org/w/api.php"
 RUWIKI_PAGEVIEWS_DAYS = 30
 
+# Квота РФ — только для «супермегазвёзд»: иначе в пост попадают телеведущие
+# и нишевые актёры, которых аудитория не знает.
+RU_QUOTA_MIN_FAME = 2.4
+RU_QUOTA_MIN_RU_VIEWS = 15000
+
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 # Слова, по которым пост считаем «не новостью».
@@ -197,6 +202,7 @@ class Config:
     min_news_views: int
     news_max_age_hours: int
     ru_quota: int
+    ru_quota_min_fame: float
 
 
 def _env_bool(name: str) -> bool:
@@ -209,6 +215,17 @@ def _env_int(name: str, default: int) -> int:
         return default
     try:
         return max(0, int(raw))
+    except ValueError:
+        LOG.warning("Некорректное значение %s=%r, использую %s", name, raw, default)
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name, "").strip().replace(",", ".")
+    if not raw:
+        return default
+    try:
+        return float(raw)
     except ValueError:
         LOG.warning("Некорректное значение %s=%r, использую %s", name, raw, default)
         return default
@@ -280,6 +297,7 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         min_news_views=_env_int("MIN_NEWS_VIEWS", 0),
         news_max_age_hours=_env_int("NEWS_MAX_AGE_HOURS", 24),
         ru_quota=_env_int("RU_ACTOR_QUOTA", 1),
+        ru_quota_min_fame=_env_float("RU_QUOTA_MIN_FAME", RU_QUOTA_MIN_FAME),
     )
 
 
@@ -664,7 +682,7 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
         stats["принято"] += 1
         posts.append(
             {
-                "text": text[:320],
+                "text": shorten_news_text(text, 320),
                 "views": views,
                 "age_hours": age_hours,
                 "channel": username,
@@ -1311,13 +1329,26 @@ def stratify_candidates(candidates, total: int = 60) -> list[dict]:
     return result
 
 
-def apply_ru_quota(people: list[dict], limit: int, quota: int) -> list[dict]:
-    """Гарантирует не меньше `quota` россиян, вытесняя наименее известных не-РФ."""
+def apply_ru_quota(
+    people: list[dict],
+    limit: int,
+    quota: int,
+    min_fame: float = RU_QUOTA_MIN_FAME,
+    min_ru_views: int = RU_QUOTA_MIN_RU_VIEWS,
+) -> list[dict]:
+    """Гарантирует `quota` россиян, но только если они реально мегазвёзды."""
     final = list(people[:limit])
     if quota <= 0:
         return final
 
-    ru_people = [person for person in people if person.get("is_ru")]
+    # «Супермегазвезда» = высокий fame И заметный интерес в русской википедии.
+    ru_people = [
+        person
+        for person in people
+        if person.get("is_ru")
+        and person["fame"] >= min_fame
+        and person.get("ru_views", 0) >= min_ru_views
+    ]
     have_ru = sum(1 for person in final if person.get("is_ru"))
     chosen = {person["id"] for person in final}
     changed = False
@@ -1352,6 +1383,25 @@ def apply_ru_quota(people: list[dict], limit: int, quota: int) -> list[dict]:
 
     if changed:
         final.sort(key=lambda person: person["fame"], reverse=True)
+
+    if have_ru < quota:
+        best_ru = max(
+            (person for person in people if person.get("is_ru")),
+            key=lambda person: person["fame"],
+            default=None,
+        )
+        if best_ru:
+            LOG.info(
+                "Квота РФ: не применена, лучший кандидат %s — fame %.2f "
+                "(порог %.2f), ru-wiki %s (порог %s)",
+                best_ru["name"],
+                best_ru["fame"],
+                min_fame,
+                best_ru.get("ru_views", 0),
+                min_ru_views,
+            )
+        else:
+            LOG.info("Квота РФ: российских кандидатов нет")
     return final
 
 
@@ -1431,7 +1481,7 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
 
     final = ranked[:limit]
     if cfg.ru_quota > 0:
-        final = apply_ru_quota(ranked, limit, cfg.ru_quota)
+        final = apply_ru_quota(ranked, limit, cfg.ru_quota, cfg.ru_quota_min_fame)
 
     LOG.info(
         "Топ по fame: %s",
@@ -1509,6 +1559,28 @@ def create_collage(photo_urls):
 # ---------------------------------------------------------------------------
 # Текст дайджеста
 # ---------------------------------------------------------------------------
+
+
+def shorten_news_text(text: str, limit: int = 320) -> str:
+    """Обрезает новость по границе предложения, чтобы не рвать слово на полуслове."""
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= limit:
+        return text
+
+    window = text[:limit]
+    min_useful = min(120, limit // 2)
+    end = -1
+    for marker in (". ", "! ", "? ", "… "):
+        end = max(end, window.rfind(marker))
+    end = max(end, window.rfind("…"))
+
+    if end >= min_useful:
+        return window[: end + 1].strip()
+
+    cut = window.rfind(" ")
+    if cut < min_useful:
+        cut = limit
+    return window[:cut].rstrip(" ,;:-—") + "…"
 
 
 def format_fallback_news_line(text: str) -> str:
@@ -1834,8 +1906,11 @@ def main(argv=None) -> int:
     )
     LOG.info(
         "Критерии: именинники — живые, родились в этот день, "
-        "fame = 0.45·ru-wiki + 0.35·языки + 0.20·TMDB, квота РФ ≥ %s",
+        "fame = 0.45·ru-wiki + 0.35·языки + 0.20·TMDB, "
+        "квота РФ ≥ %s (fame ≥ %.2f и ru-wiki ≥ %s)",
         cfg.ru_quota,
+        cfg.ru_quota_min_fame,
+        RU_QUOTA_MIN_RU_VIEWS,
     )
 
     celebrities = get_birthday_actors(cfg, now)
