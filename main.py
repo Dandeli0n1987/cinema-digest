@@ -127,6 +127,9 @@ SKIP_PATTERNS = tuple(
         r"\bподпиш",
         r"\bреклам",
         r"\bпромокод",
+        r"\bпромо\b",
+        r"\b(?:новый|новые|первый|первые|свежий|свежие)\s+взгляд",
+        r"\bвзгляд на фильм\b",
         r"\bтест\s*:",
         r"\bугадай",
         r"\bвикторин",
@@ -839,6 +842,25 @@ def tmdb_auth(cfg: Config) -> tuple[dict, dict]:
     return headers, params
 
 
+FRANCHISE_BREAK_RE = re.compile(r"\s*(?::|—|–|\s-\s|\.\s|\(|\|)")
+FRANCHISE_NUMBER_RE = re.compile(
+    r"[\s\-–—]*(?:\d{1,2}|[ivx]{1,4}|часть\s+\d{1,2})$", re.IGNORECASE
+)
+FRANCHISE_STOPWORDS = frozenset("и в во на с со из от до по the of a an and".split())
+
+
+def franchise_key(title: str) -> str:
+    """Группирует «Люди Икс», «Люди Икс 2» и «Люди Икс: ...» в одну франшизу."""
+    base = FRANCHISE_BREAK_RE.split(title.strip(), maxsplit=1)[0]
+    base = FRANCHISE_NUMBER_RE.sub("", base)
+    words = [
+        word
+        for word in re.findall(r"\w+", base.lower())
+        if word not in FRANCHISE_STOPWORDS
+    ]
+    return " ".join(words[:2]) or base.lower()
+
+
 def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str:
     """Выбирает фильмы: сначала «чем известен» (known_for), потом credits.
 
@@ -849,21 +871,27 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
     picked: list[tuple[str, int, int]] = []
     used: set = set()
 
-    def key_for(movie: dict, title: str):
+    def keys_for(movie: dict, title: str) -> set[str]:
+        # В реальном ответе TMDB у movie_credits нет belongs_to_collection,
+        # поэтому франшизу определяем ещё и по названию.
+        keys = {f"franchise:{franchise_key(title)}"}
         collection = (movie.get("belongs_to_collection") or {}).get("id")
-        return collection if collection else f"movie:{movie.get('id', title)}"
+        if collection:
+            keys.add(f"collection:{collection}")
+        if movie.get("id"):
+            keys.add(f"movie:{movie['id']}")
+        return keys
 
     def push(movie: dict, title: str, order: int, votes: int) -> bool:
         """Добавляет фильм; True, если набрали лимит."""
-        key = key_for(movie, title)
-        if key in used or title in {item[0] for item in picked}:
+        keys = keys_for(movie, title)
+        if keys & used or title in {item[0] for item in picked}:
             return False
-        used.add(key)
+        used.update(keys)
         picked.append((title, order, votes))
         return len(picked) >= limit
 
-    # В known_for нет данных о франшизе — подтягиваем их из credits по id/названию,
-    # иначе «Люди Икс» и «Люди Икс 2» займут оба слота.
+    # В known_for нет данных о франшизе — подтягиваем их из credits по id/названию.
     cast_index: dict = {}
     for movie in credits.get("cast", []):
         if movie.get("id"):
@@ -899,15 +927,17 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
             score = (9 - min(order, 8)) * (math.log10(votes + 10) ** 2) * (
                 1 + popularity / 5000
             )
-            result.append((score * multiplier, title, order, votes, key_for(movie, title)))
+            result.append(
+                (score * multiplier, title, order, votes, keys_for(movie, title))
+            )
         result.sort(key=lambda item: item[0], reverse=True)
         return result
 
     def take(scored) -> None:
-        for _, title, order, votes, _key in scored:
-            if _key in used or title in {item[0] for item in picked}:
+        for _, title, order, votes, keys in scored:
+            if keys & used or title in {item[0] for item in picked}:
                 continue
-            used.add(_key)
+            used.update(keys)
             picked.append((title, order, votes))
             if len(picked) >= limit:
                 return
