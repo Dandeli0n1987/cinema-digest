@@ -86,6 +86,9 @@ WDQS_URL = "https://query.wikidata.org/sparql"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 
 MIN_POPULARITY = 0.5
+# known_for с меньшим числом голосов — это уже не «чем известен», а случайный
+# телепроект вроде «Голос. Дети». Такие работы берём только как последний резерв.
+KNOWN_FOR_MIN_VOTES = 500
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_VISIBLE_CHARS = 900
@@ -138,6 +141,23 @@ SKIP_PATTERNS = tuple(
         r"\bистория дня\b",
     )
 )
+
+# «Разное из интервью» — это не новость, если в подборке один-два пункта.
+# Оставляем только подборки из трёх и более фактов.
+INTERVIEW_ROUNDUP_RE = re.compile(r"\bразное из интервью\b", re.IGNORECASE)
+FACT_MARKER_RE = re.compile(r"(?:^|[\s.,:;])(?:[-—•*]\s+)")
+
+
+def low_value_news_reason(text: str) -> str | None:
+    """Причина пропуска для постов-«нарезок», которые не тянут на новость."""
+    match = INTERVIEW_ROUNDUP_RE.search(text)
+    if not match:
+        return None
+    facts = FACT_MARKER_RE.findall(text[match.end() :])
+    if len(facts) >= 3:
+        return None
+    return f"«разное из интервью»: фактов {len(facts)} < 3"
+
 
 STOP_WORDS = frozenset(
     """
@@ -662,6 +682,12 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             )
             continue
 
+        low_value = low_value_news_reason(text)
+        if low_value:
+            stats["стоп-слово"] += 1
+            LOG.info("Пропуск новости [@%s] (%s): %s", username, low_value, text[:80])
+            continue
+
         reason = duplicate_reason(text, [post["text"] for post in posts])
         if reason:
             stats["дубль"] += 1
@@ -814,9 +840,49 @@ def tmdb_auth(cfg: Config) -> tuple[dict, dict]:
 
 
 def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str:
-    """Выбирает фильмы по billing order и голосам, а не случайный known_for."""
+    """Выбирает фильмы: сначала «чем известен» (known_for), потом credits.
+
+    known_for от TMDB — это как раз те работы, по которым актёра знают
+    (Ребекка Ромейн → «Люди Икс»). Раньше он учитывался только если credits
+    не давал двух фильмов, поэтому известность подменялась случайными ролями.
+    """
     picked: list[tuple[str, int, int]] = []
     used: set = set()
+
+    def key_for(movie: dict, title: str):
+        collection = (movie.get("belongs_to_collection") or {}).get("id")
+        return collection if collection else f"movie:{movie.get('id', title)}"
+
+    def push(movie: dict, title: str, order: int, votes: int) -> bool:
+        """Добавляет фильм; True, если набрали лимит."""
+        key = key_for(movie, title)
+        if key in used or title in {item[0] for item in picked}:
+            return False
+        used.add(key)
+        picked.append((title, order, votes))
+        return len(picked) >= limit
+
+    # В known_for нет данных о франшизе — подтягиваем их из credits по id/названию,
+    # иначе «Люди Икс» и «Люди Икс 2» займут оба слота.
+    cast_index: dict = {}
+    for movie in credits.get("cast", []):
+        if movie.get("id"):
+            cast_index[movie["id"]] = movie
+        title = movie.get("title") or movie.get("original_title")
+        if title:
+            cast_index[title] = movie
+
+    # 1. Чем актёр реально известен. Порог отсекает мусорные «Голос. Дети».
+    for movie in known_for:
+        title = movie.get("title") or movie.get("name")
+        if not title:
+            continue
+        votes = int(movie.get("vote_count") or 0)
+        if votes < KNOWN_FOR_MIN_VOTES:
+            continue
+        meta = cast_index.get(movie.get("id")) or cast_index.get(title) or movie
+        if push(meta, title, -1, votes):
+            break
 
     def collect(movies, default_order: int, multiplier: float):
         result = []
@@ -830,38 +896,38 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
             popularity = float(movie.get("popularity") or 0)
             if votes < 100 or order > 8:
                 continue
-            collection = (movie.get("belongs_to_collection") or {}).get("id")
-            key = collection if collection else f"movie:{movie.get('id', title)}"
             score = (9 - min(order, 8)) * (math.log10(votes + 10) ** 2) * (
                 1 + popularity / 5000
             )
-            result.append((score * multiplier, title, order, votes, key))
+            result.append((score * multiplier, title, order, votes, key_for(movie, title)))
         result.sort(key=lambda item: item[0], reverse=True)
         return result
 
     def take(scored) -> None:
-        for _, title, order, votes, key in scored:
-            if key in used or title in {item[0] for item in picked}:
+        for _, title, order, votes, _key in scored:
+            if _key in used or title in {item[0] for item in picked}:
                 continue
-            used.add(key)
+            used.add(_key)
             picked.append((title, order, votes))
             if len(picked) >= limit:
                 return
 
-    take(collect(credits.get("cast", []), 99, 1.0))
+    if len(picked) < limit:
+        take(collect(credits.get("cast", []), 99, 1.0))
     if len(picked) < limit:
         directors = [
             movie for movie in credits.get("crew", []) if movie.get("job") == "Director"
         ]
         take(collect(directors, 0, 1.5))
 
+    # 2. Если ничего не набралось — берём known_for даже с малым числом голосов.
     if len(picked) < limit:
         for movie in known_for:
             title = movie.get("title") or movie.get("name")
-            if not title or title in {item[0] for item in picked}:
+            if not title:
                 continue
-            picked.append((title, -1, int(movie.get("vote_count") or 0)))
-            if len(picked) >= limit:
+            meta = cast_index.get(movie.get("id")) or cast_index.get(title) or movie
+            if push(meta, title, -1, int(movie.get("vote_count") or 0)):
                 break
 
     if not picked:
