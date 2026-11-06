@@ -1501,6 +1501,31 @@ def apply_ru_quota(
     return final
 
 
+def split_weak_ru(
+    people: list[dict],
+    min_fame: float = RU_QUOTA_MIN_FAME,
+    min_ru_views: int = RU_QUOTA_MIN_RU_VIEWS,
+) -> tuple[list[dict], list[dict]]:
+    """Делит список на оставшихся и россиян ниже порога «мегазвезды».
+
+    Порог нужен не только квоте: если мировой запрос к Wikidata упал и остались
+    одни россияне, иначе пост заполнят телеведущие и нишевые актёры.
+    """
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    for person in people:
+        if not person.get("is_ru"):
+            kept.append(person)
+        elif (
+            person.get("fame", 0) >= min_fame
+            and person.get("ru_views", 0) >= min_ru_views
+        ):
+            kept.append(person)
+        else:
+            dropped.append(person)
+    return kept, dropped
+
+
 def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[dict]:
     world: list[dict] = []
     ru: list[dict] = []
@@ -1516,7 +1541,7 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
 
     LOG.info("Wikidata: %s мировых + %s российских кандидатов", len(world), len(ru))
 
-    if len(world) + len(ru) >= 10:
+    if world and len(world) + len(ru) >= 10:
         selected = dedupe_candidates(
             sorted(world, key=lambda item: item["sitelinks"], reverse=True)[:24]
             + sorted(ru, key=lambda item: item["sitelinks"], reverse=True)[:16]
@@ -1574,6 +1599,19 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
 
     by_id = {person["id"]: person for person in people}
     ranked = sorted(by_id.values(), key=lambda person: person["fame"], reverse=True)
+
+    ranked, weak_ru = split_weak_ru(ranked, cfg.ru_quota_min_fame)
+    if weak_ru:
+        LOG.info(
+            "РФ: отброшено %s кандидатов ниже порога (fame ≥ %.2f и ru-wiki ≥ %s): %s",
+            len(weak_ru),
+            cfg.ru_quota_min_fame,
+            RU_QUOTA_MIN_RU_VIEWS,
+            ", ".join(
+                f"{person['name']} ({person['fame']:.2f}/{person.get('ru_views', 0)})"
+                for person in weak_ru[:8]
+            ),
+        )
 
     final = ranked[:limit]
     if cfg.ru_quota > 0:
