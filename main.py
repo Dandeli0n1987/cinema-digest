@@ -12,7 +12,9 @@
 Необязательные:
     TELEGRAM_ADMIN_CHAT_ID  — куда присылать алерты (workflow делает это сам)
     ALLOWED_USER_IDS        — ID пользователей, чьи сообщения считаются новостями
-    CHANNEL_URL             — источник новостей (по умолчанию t.me/s/kinopoisk_soon)
+    CHANNEL_URLS            — каналы-источники через запятую (имя, @имя или ссылка)
+    CHANNEL_URL             — один канал, если CHANNEL_URLS не задан
+    RU_ACTOR_QUOTA          — сколько россиян гарантировать в посте (по умолчанию 1)
     GEMINI_MODELS           — список моделей через запятую
     STATE_FILE              — файл с датой последней публикации (по умолчанию state.json)
     FORCE, DRY_RUN          — 'true'/'1' включают соответствующий режим
@@ -29,7 +31,9 @@ import logging
 import math
 import os
 import re
+import statistics
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +67,10 @@ MONTHS_EN = {
 }
 
 DEFAULT_CHANNEL_URL = "https://t.me/s/kinopoisk_soon"
+DEFAULT_CHANNEL_URLS = (DEFAULT_CHANNEL_URL, "https://t.me/s/qewbsnews")
+
+# Сколько новостей максимум брать с одного канала, чтобы пост не был монологом.
+MAX_NEWS_PER_CHANNEL = 2
 
 # Порядок важен: сначала пробуем более качественные модели.
 DEFAULT_MODELS = (
@@ -75,11 +83,23 @@ DEFAULT_MODELS = (
 TMDB_API = "https://api.themoviedb.org/3"
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 WDQS_URL = "https://query.wikidata.org/sparql"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 
-MIN_POPULARITY = 3.0
+MIN_POPULARITY = 0.5
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_VISIBLE_CHARS = 900
+
+# Индекс известности: TMDB popularity — это «текущий хайп», а не слава.
+# 45% — просмотры русской статьи за 30 дней (что реально ищет наша аудитория),
+# 35% — число языковых версий статьи (мировая известность),
+# 20% — популярность в TMDB (свежие релизы дают лёгкий буст).
+FAME_WEIGHTS = (0.45, 0.35, 0.20)
+
+# Российская Федерация и СССР: для второго запроса к Wikidata.
+RU_COUNTRY_IDS = ("Q159", "Q15180")
+RUWIKI_URL = "https://ru.wikipedia.org/w/api.php"
+RUWIKI_PAGEVIEWS_DAYS = 30
 
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
@@ -169,13 +189,14 @@ class Config:
     tmdb_key: str
     admin_chat_id: str | None
     allowed_user_ids: frozenset[int]
-    channel_url: str
+    channel_urls: tuple[str, ...]
     models: tuple[str, ...]
     state_file: Path
     force: bool
     dry_run: bool
     min_news_views: int
     news_max_age_hours: int
+    ru_quota: int
 
 
 def _env_bool(name: str) -> bool:
@@ -200,6 +221,39 @@ def _require_env(name: str) -> str:
     return value
 
 
+def normalize_channel_url(raw: str) -> str:
+    """Приводит 'QewbsNews', '@qewbsnews' или ссылку к виду https://t.me/s/<name>."""
+    raw = (raw or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if raw.startswith("@"):
+        raw = raw[1:]
+
+    match = re.search(r"t\.me/(?:s/)?([A-Za-z0-9_]+)", raw, re.IGNORECASE)
+    if not match:
+        match = re.match(r"^(?:s/)?([A-Za-z0-9_]+)$", raw, re.IGNORECASE)
+    if not match:
+        return raw
+    return f"https://t.me/s/{match.group(1).lower()}"
+
+
+def _parse_channel_urls() -> tuple[str, ...]:
+    raw = os.getenv("CHANNEL_URLS", "").strip()
+    if raw:
+        items = [part for part in re.split(r"[,\s]+", raw) if part]
+    else:
+        single = os.getenv("CHANNEL_URL", "").strip()
+        items = [single] if single else [DEFAULT_CHANNEL_URL]
+        items.append(DEFAULT_CHANNEL_URLS[-1])
+
+    normalized: list[str] = []
+    for item in items:
+        url = normalize_channel_url(item)
+        if url and url not in normalized:
+            normalized.append(url)
+    return tuple(normalized) or (DEFAULT_CHANNEL_URL,)
+
+
 def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
     allowed_raw = os.getenv("ALLOWED_USER_IDS", "").replace(" ", "")
     allowed = frozenset(
@@ -218,13 +272,14 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         tmdb_key=_require_env("TMDB_API_KEY"),
         admin_chat_id=os.getenv("TELEGRAM_ADMIN_CHAT_ID", "").strip() or None,
         allowed_user_ids=allowed,
-        channel_url=os.getenv("CHANNEL_URL", DEFAULT_CHANNEL_URL).strip() or DEFAULT_CHANNEL_URL,
+        channel_urls=_parse_channel_urls(),
         models=models,
         state_file=Path(os.getenv("STATE_FILE", "state.json")),
         force=force or _env_bool("FORCE"),
         dry_run=dry_run or _env_bool("DRY_RUN"),
         min_news_views=_env_int("MIN_NEWS_VIEWS", 0),
         news_max_age_hours=_env_int("NEWS_MAX_AGE_HOURS", 24),
+        ru_quota=_env_int("RU_ACTOR_QUOTA", 1),
     )
 
 
@@ -513,28 +568,26 @@ def ack_updates(cfg: Config, offset: int) -> None:
         LOG.warning("Не удалось подтвердить апдейты: %s", describe_error(exc))
 
 
-def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]:
-    posts: list[dict] = []
-    now_utc = dt.datetime.now(dt.timezone.utc)
-    cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
-    stats = {"всего": 0, "старое": 0, "короткое": 0, "стоп-слово": 0, "дубль": 0,
-             "мало просмотров": 0, "принято": 0}
-
-    LOG.info(
-        "Канал: окно %s ч, минимум просмотров %s",
-        cfg.news_max_age_hours,
-        cfg.min_news_views or "без ограничения",
-    )
+def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict], dict]:
+    """Читает один t.me/s/<канал> и возвращает посты вместе со статистикой отбора."""
+    username = url.rstrip("/").rsplit("/", 1)[-1]
+    stats = {
+        "всего": 0, "старое": 0, "короткое": 0, "стоп-слово": 0,
+        "дубль": 0, "мало просмотров": 0, "принято": 0,
+    }
 
     try:
-        response = SESSION.get(cfg.channel_url, timeout=10)
+        response = SESSION.get(url, timeout=10)
         response.raise_for_status()
         blocks = response.text.split("tgme_widget_message_wrap")
     except Exception as exc:  # noqa: BLE001
-        LOG.warning("Не удалось прочитать канал: %s", describe_error(exc))
-        return []
+        LOG.warning("Канал @%s: не удалось прочитать: %s", username, describe_error(exc))
+        return [], stats
 
     stats["всего"] = max(0, len(blocks) - 1)
+    posts: list[dict] = []
+    self_link = f"t.me/{username}".lower()
+
     for block in blocks[1:]:
         text_match = re.search(
             r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
@@ -566,7 +619,7 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
         text = re.sub(
             r'<a[^>]+href="(https?://[^"]+)"[^>]*>(.*?)</a>',
             lambda m: m.group(2)
-            if "t.me/kinopoisk_soon" in m.group(1)
+            if self_link in m.group(1).lower()
             else f"{m.group(2)} ({m.group(1)})",
             text,
         )
@@ -581,22 +634,24 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
         if matched:
             stats["стоп-слово"] += 1
             LOG.info(
-                "Пропуск новости (стоп-слово %s): %s", matched.pattern, text[:80]
+                "Пропуск новости [@%s] (стоп-слово %s): %s",
+                username,
+                matched.pattern,
+                text[:80],
             )
             continue
 
-        reason = duplicate_reason(text, exclude_news) or duplicate_reason(
-            text, [post["text"] for post in posts]
-        )
+        reason = duplicate_reason(text, [post["text"] for post in posts])
         if reason:
             stats["дубль"] += 1
-            LOG.info("Пропуск новости (дубль: %s): %s", reason, text[:80])
+            LOG.info("Пропуск новости [@%s] (дубль: %s): %s", username, reason, text[:80])
             continue
 
         if cfg.min_news_views and views < cfg.min_news_views:
             stats["мало просмотров"] += 1
             LOG.info(
-                "Пропуск новости (просмотров %s < %s): %s",
+                "Пропуск новости [@%s] (просмотров %s < %s): %s",
+                username,
                 views,
                 cfg.min_news_views,
                 text[:80],
@@ -604,31 +659,122 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
             continue
 
         stats["принято"] += 1
-        LOG.info(
-            "Новость принята: views=%s, возраст=%.1f ч, %s симв.: %s",
-            views,
-            age_hours,
-            len(text),
-            text[:100],
+        posts.append(
+            {
+                "text": text[:320],
+                "views": views,
+                "age_hours": age_hours,
+                "channel": username,
+            }
         )
-        posts.append({"text": text[:320], "views": views, "age_hours": age_hours})
 
-    posts.sort(key=lambda post: post["views"], reverse=True)
+    return posts, stats
+
+
+def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]:
+    """Собирает новости из всех каналов и ранжирует их относительно уровня канала.
+
+    Абсолютные просмотры нельзя сравнивать между каналами: у большого канала
+    50 000 — обычный пост, у маленького — вирусный. Поэтому рейтинг считается как
+    просмотры / медиана просмотров этого канала.
+    """
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
+    urls = cfg.channel_urls or (DEFAULT_CHANNEL_URL,)
+    names = ", ".join("@" + url.rstrip("/").rsplit("/", 1)[-1] for url in urls)
+
     LOG.info(
-        "Канал: всего %s | принято %s, старое %s, короткое %s, стоп-слово %s, "
-        "дубль %s, мало просмотров %s",
-        stats["всего"], stats["принято"], stats["старое"], stats["короткое"],
-        stats["стоп-слово"], stats["дубль"], stats["мало просмотров"],
+        "Каналы: %s | окно %s ч, минимум просмотров %s",
+        names,
+        cfg.news_max_age_hours,
+        cfg.min_news_views or "без ограничения",
     )
-    for index, post in enumerate(posts[:limit], 1):
+
+    channels: list[tuple[str, list[dict], dict]] = []
+    with ThreadPoolExecutor(max_workers=min(4, len(urls))) as executor:
+        futures = {
+            executor.submit(fetch_channel_posts, cfg, url, now_utc, cutoff): url
+            for url in urls
+        }
+        for future in as_completed(futures):
+            url = futures[future]
+            username = url.rstrip("/").rsplit("/", 1)[-1]
+            try:
+                posts, stats = future.result()
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("Канал @%s: %s", username, describe_error(exc))
+                continue
+            channels.append((username, posts, stats))
+
+    order = {url.rstrip("/").rsplit("/", 1)[-1]: index for index, url in enumerate(urls)}
+    channels.sort(key=lambda item: order.get(item[0], 99))
+
+    all_posts: list[dict] = []
+    for username, posts, stats in channels:
         LOG.info(
-            "Кандидат №%s: views=%s, возраст=%.1f ч: %s",
+            "Канал @%s: всего %s | принято %s, старое %s, короткое %s, "
+            "стоп-слово %s, дубль %s, мало просмотров %s",
+            username, stats["всего"], stats["принято"], stats["старое"],
+            stats["короткое"], stats["стоп-слово"], stats["дубль"],
+            stats["мало просмотров"],
+        )
+
+        views_list = [post["views"] for post in posts]
+        median = statistics.median(views_list) if views_list else 0
+        denominator = median if median > 0 else 1
+        LOG.info("Канал @%s: медиана просмотров %.0f", username, median)
+
+        for post in posts:
+            post["relative"] = post["views"] / denominator
+            all_posts.append(post)
+
+    all_posts.sort(key=lambda post: (post["relative"], post["views"]), reverse=True)
+
+    # Дедуп между каналами: одна и та же новость может прийти из двух источников.
+    unique: list[dict] = []
+    seen_texts = list(exclude_news)
+    for post in all_posts:
+        reason = duplicate_reason(post["text"], seen_texts)
+        if reason:
+            LOG.info(
+                "Пропуск новости [@%s] (дубль между каналами: %s): %s",
+                post["channel"], reason, post["text"][:80],
+            )
+            continue
+        unique.append(post)
+        seen_texts.append(post["text"])
+
+    # Сначала соблюдаем лимит на канал, затем добираем остальными.
+    selected: list[dict] = []
+    per_channel: dict[str, int] = {}
+    for post in unique:
+        if per_channel.get(post["channel"], 0) >= MAX_NEWS_PER_CHANNEL:
+            continue
+        selected.append(post)
+        per_channel[post["channel"]] = per_channel.get(post["channel"], 0) + 1
+        if len(selected) >= limit:
+            break
+
+    if len(selected) < limit:
+        chosen_ids = {id(post) for post in selected}
+        for post in unique:
+            if id(post) in chosen_ids:
+                continue
+            selected.append(post)
+            if len(selected) >= limit:
+                break
+
+    for index, post in enumerate(selected, 1):
+        LOG.info(
+            "Кандидат №%s [@%s, ×%.2f, views=%s, возраст=%.1f ч]: %s",
             index,
+            post["channel"],
+            post["relative"],
             post["views"],
             post["age_hours"],
             post["text"][:110],
         )
-    return [post["text"] for post in posts[:limit]]
+    return [post["text"] for post in selected]
 
 
 # ---------------------------------------------------------------------------
@@ -714,7 +860,92 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
     return ", ".join(f"«{title}»" for title, _, _ in picked)
 
 
-def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
+def fame_score(ru_views: int, sitelinks: int, popularity: float) -> float:
+    """Известность вместо «хайпа»: просмотры ru-wiki, языки, популярность TMDB."""
+    w_views, w_links, w_pop = FAME_WEIGHTS
+    return (
+        w_views * math.log10(1 + max(0, int(ru_views)))
+        + w_links * math.log10(1 + max(0, int(sitelinks)))
+        + w_pop * math.log10(1 + max(0.0, float(popularity)))
+    )
+
+
+def ruwiki_title_from_url(url: str) -> str | None:
+    """https://ru.wikipedia.org/wiki/Тильда_Свинтон -> 'Тильда Свинтон'."""
+    match = re.search(r"/wiki/(.+)$", url or "")
+    if not match:
+        return None
+    return urllib.parse.unquote(match.group(1)).replace("_", " ").strip() or None
+
+
+def get_ruwiki_pageviews(titles) -> dict[str, int]:
+    """Суммарные просмотры статей ru-wiki за 30 дней одним-двумя запросами."""
+    titles = [title.strip() for title in titles if title and title.strip()]
+    if not titles:
+        return {}
+
+    result: dict[str, int] = {}
+    # Больше ~20 статей за раз API молча отдаёт нули для части страниц,
+    # поэтому берём маленькими порциями.
+    for start in range(0, len(titles), 10):
+        chunk = titles[start : start + 10]
+        try:
+            data = get_json(
+                RUWIKI_URL,
+                params={
+                    "action": "query",
+                    "prop": "pageviews",
+                    "pvipdays": RUWIKI_PAGEVIEWS_DAYS,
+                    "titles": "|".join(chunk),
+                    "format": "json",
+                    "formatversion": "2",
+                    "redirects": "1",
+                },
+                timeout=15,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("ru-wiki просмотры недоступны: %s", describe_error(exc))
+            continue
+
+        for page in (data.get("query") or {}).get("pages") or []:
+            title = (page.get("title") or "").strip().lower()
+            values = page.get("pageviews") or {}
+            total = sum(value for value in values.values() if isinstance(value, int))
+            if title:
+                result[title] = total
+
+        # API может нормализовать/редиректить название статьи — связываем с исходным.
+        mapping: dict[str, str] = {}
+        for entry in (data.get("query") or {}).get("normalized") or []:
+            mapping[str(entry.get("from", "")).strip().lower()] = str(
+                entry.get("to", "")
+            ).strip().lower()
+        for entry in (data.get("query") or {}).get("redirects") or []:
+            mapping[str(entry.get("from", "")).strip().lower()] = str(
+                entry.get("to", "")
+            ).strip().lower()
+
+        for original in chunk:
+            key = original.lower()
+            target = key
+            for _ in range(5):
+                if target not in mapping:
+                    break
+                target = mapping[target]
+            if target in result:
+                result[key] = result[target]
+    return result
+
+
+def fetch_tmdb_actor(
+    cfg: Config,
+    query: str,
+    birth_year: int,
+    now_year: int,
+    sitelinks: int = 0,
+    ru_views: int = 0,
+    is_ru: bool = False,
+):
     name = re.sub(r"\s*\([^)]*\)\s*$", "", query).strip()
     if not name:
         return None
@@ -759,6 +990,10 @@ def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
             LOG.warning("TMDB credits (%s): %s", name, describe_error(exc))
 
         display_name = person.get("name", name)
+        if not re.search(r"[а-яё]", display_name, re.IGNORECASE) and re.search(
+            r"[а-яё]", name, re.IGNORECASE
+        ):
+            display_name = name
         for alias in details.get("also_known_as") or []:
             if re.search(r"[а-яё]", alias, re.IGNORECASE):
                 display_name = alias
@@ -770,10 +1005,14 @@ def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
             display_name,
         )
         age = max(0, now_year - birth_year)
+        fame = fame_score(ru_views, sitelinks, popularity)
         LOG.info(
-            "Именинник: %s (id %s), popularity %.1f, %s %s, фильмы: %s",
+            "Именинник: %s (id %s), fame=%.2f (ru-wiki %s, языков %s, TMDB %.1f), %s %s, фильмы: %s",
             display_name,
             person["id"],
+            fame,
+            ru_views,
+            sitelinks,
             popularity,
             age,
             age_word(age),
@@ -785,6 +1024,10 @@ def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
             "name": display_name,
             "age": age,
             "popularity": popularity,
+            "fame": fame,
+            "ru_views": ru_views,
+            "sitelinks": sitelinks,
+            "is_ru": is_ru,
             "movies": movies,
             "photo_url": f"https://image.tmdb.org/t/p/w780{person['profile_path']}",
         }
@@ -793,18 +1036,20 @@ def fetch_tmdb_actor(cfg: Config, query: str, birth_year: int, now_year: int):
         return None
 
 
-def get_wikidata_candidates(now: dt.datetime, limit: int = 60) -> list[tuple[str, int]]:
-    """Один запрос вместо сотни страниц Wikipedia. Сортировка по известности."""
+def _wikidata_birthday_candidates(
+    now: dt.datetime, subject_filter: str, limit: int
+) -> list[dict]:
+    """Ищет QID-ы родившихся в этот день. Без OPTIONAL и label service — они валят WDQS."""
     query = f"""
-SELECT DISTINCT ?person ?personLabel ?dob ?sitelinks WHERE {{
+SELECT DISTINCT ?person ?dob ?sitelinks WHERE {{
   ?person wdt:P31 wd:Q5 ;
           wdt:P569 ?dob ;
           wdt:P106 ?occupation ;
           wikibase:sitelinks ?sitelinks .
   VALUES ?occupation {{ wd:Q33999 wd:Q10800557 wd:Q2526255 }}
+  {subject_filter}
   FILTER NOT EXISTS {{ ?person wdt:P570 ?death }}
   FILTER(MONTH(?dob) = {now.month} && DAY(?dob) = {now.day} && YEAR(?dob) >= 1930)
-  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
 }}
 ORDER BY DESC(?sitelinks)
 LIMIT {limit}
@@ -813,21 +1058,102 @@ LIMIT {limit}
         WDQS_URL,
         params={"query": query, "format": "json"},
         headers={"Accept": "application/sparql-results+json"},
-        timeout=30,
+        timeout=60,
     )
 
-    candidates: list[tuple[str, int]] = []
+    result: list[dict] = []
     for row in (data.get("results") or {}).get("bindings", []):
-        name = (row.get("personLabel") or {}).get("value", "").strip()
         dob = (row.get("dob") or {}).get("value", "")
         year_match = re.match(r"^\+?(\d{4})", dob)
-        if not name or not year_match or re.match(r"^Q\d+$", name):
+        qid = ((row.get("person") or {}).get("value") or "").rsplit("/", 1)[-1]
+        if not year_match or not re.match(r"^Q\d+$", qid):
             continue
-        candidates.append((name, int(year_match.group(1))))
+        try:
+            sitelinks = int(float((row.get("sitelinks") or {}).get("value", 0)))
+        except (TypeError, ValueError):
+            sitelinks = 0
+        result.append(
+            {
+                "qid": qid,
+                "year": int(year_match.group(1)),
+                "sitelinks": sitelinks,
+                "is_ru": bool(subject_filter),
+            }
+        )
+    return result
+
+
+def _wikidata_details(qids) -> dict[str, dict]:
+    """Имена и точные названия ru-wiki статей через обычный API, а не WDQS."""
+    result: dict[str, dict] = {}
+    unique = list(dict.fromkeys(qid for qid in qids if qid))
+
+    for start in range(0, len(unique), 50):
+        chunk = unique[start : start + 50]
+        try:
+            data = get_json(
+                WIKIDATA_API,
+                params={
+                    "action": "wbgetentities",
+                    "ids": "|".join(chunk),
+                    "props": "labels|sitelinks",
+                    "languages": "ru|en",
+                    "sitefilter": "ruwiki",
+                    "format": "json",
+                },
+                timeout=20,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("Wikidata API недоступен: %s", describe_error(exc))
+            continue
+
+        for qid, entity in (data.get("entities") or {}).items():
+            labels = entity.get("labels") or {}
+            name = (labels.get("ru") or {}).get("value") or (
+                labels.get("en") or {}
+            ).get("value")
+            if not name:
+                continue
+            ru_title = ((entity.get("sitelinks") or {}).get("ruwiki") or {}).get("title")
+            result[qid] = {"name": name.strip(), "ru_title": ru_title}
+    return result
+
+
+def _wikidata_actor_query(now: dt.datetime, subject_filter: str, limit: int) -> list[dict]:
+    base = _wikidata_birthday_candidates(now, subject_filter, limit)
+    details = _wikidata_details(item["qid"] for item in base)
+
+    candidates: list[dict] = []
+    for item in base:
+        info = details.get(item["qid"])
+        if not info:
+            continue
+        candidates.append(
+            {
+                "name": info["name"],
+                "year": item["year"],
+                "sitelinks": item["sitelinks"],
+                "qid": item["qid"],
+                "ru_title": info["ru_title"],
+                "is_ru": item["is_ru"],
+            }
+        )
     return candidates
 
 
-def get_wikipedia_candidates(now: dt.datetime) -> list[tuple[str, int]]:
+def get_wikidata_candidates(now: dt.datetime, limit: int = 60) -> list[dict]:
+    """Мировая известность: сортировка по числу языковых версий статьи."""
+    return _wikidata_actor_query(now, "", limit)
+
+
+def get_wikidata_ru_candidates(now: dt.datetime, limit: int = 40) -> list[dict]:
+    """Актёры с гражданством РФ/СССР: в мировом топе их почти нет, а аудитория их знает."""
+    countries = ", ".join(f"wd:{country}" for country in RU_COUNTRY_IDS)
+    subject_filter = f"?person wdt:P27 ?country .\n  FILTER(?country IN ({countries}))"
+    return _wikidata_actor_query(now, subject_filter, limit)
+
+
+def get_wikipedia_candidates(now: dt.datetime) -> list[dict]:
     page = f"{MONTHS_EN[now.month]}_{now.day}"
     data = get_json(
         "https://en.wikipedia.org/w/api.php",
@@ -852,7 +1178,7 @@ def get_wikipedia_candidates(now: dt.datetime) -> list[tuple[str, int]]:
     else:
         births = wikitext
 
-    candidates: list[tuple[str, int]] = []
+    candidates: list[dict] = []
     for line in births.splitlines():
         if not line.startswith("*"):
             continue
@@ -879,31 +1205,52 @@ def get_wikipedia_candidates(now: dt.datetime) -> list[tuple[str, int]]:
                 continue
             name = (label or target).strip()
             if name and name.lower() not in {"actor", "actress", "director", "filmmaker"}:
-                candidates.append((name, int(year_match.group(1))))
+                candidates.append(
+                    {
+                        "name": name,
+                        "year": int(year_match.group(1)),
+                        "sitelinks": 0,
+                        "qid": None,
+                        "ru_title": None,
+                        "is_ru": False,
+                    }
+                )
                 break
 
     return candidates
 
 
-def dedupe_candidates(candidates) -> list[tuple[str, int]]:
-    seen: set[tuple[str, int]] = set()
-    result: list[tuple[str, int]] = []
-    for name, year in candidates:
-        key = (re.sub(r"\s+", " ", name).strip().lower(), year)
-        if not name or key in seen:
+def dedupe_candidates(candidates) -> list[dict]:
+    seen: dict = {}
+    result: list[dict] = []
+    for candidate in candidates:
+        name = (candidate.get("name") or "").strip()
+        if not name:
             continue
-        seen.add(key)
-        result.append((name, year))
+        key = candidate.get("qid") or (
+            re.sub(r"\s+", " ", name).lower(),
+            candidate.get("year"),
+        )
+        existing = seen.get(key)
+        if existing is not None:
+            # Один и тот же человек может прийти из мирового и российского списков.
+            if candidate.get("is_ru"):
+                existing["is_ru"] = True
+            if not existing.get("ru_title") and candidate.get("ru_title"):
+                existing["ru_title"] = candidate["ru_title"]
+            continue
+        seen[key] = candidate
+        result.append(candidate)
     return result
 
 
-def stratify_candidates(candidates, total: int = 60) -> list[tuple[str, int]]:
+def stratify_candidates(candidates, total: int = 60) -> list[dict]:
     """Берём людей из разных десятилетий, а не только самых молодых."""
-    buckets: dict[int, list[tuple[str, int]]] = {}
-    for name, year in candidates:
-        buckets.setdefault(year // 10, []).append((name, year))
+    buckets: dict[int, list[dict]] = {}
+    for candidate in candidates:
+        buckets.setdefault(int(candidate["year"]) // 10, []).append(candidate)
 
-    result: list[tuple[str, int]] = []
+    result: list[dict] = []
     decades = sorted(buckets)
     while len(result) < total:
         progressed = False
@@ -918,38 +1265,67 @@ def stratify_candidates(candidates, total: int = 60) -> list[tuple[str, int]]:
 
 
 def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[dict]:
-    wikidata_candidates: list[tuple[str, int]] = []
+    world: list[dict] = []
+    ru: list[dict] = []
+
     try:
-        wikidata_candidates = get_wikidata_candidates(now)
-        LOG.info("Wikidata: %s кандидатов", len(wikidata_candidates))
+        world = get_wikidata_candidates(now)
     except Exception as exc:  # noqa: BLE001
         LOG.warning("Wikidata недоступен: %s", describe_error(exc))
+    try:
+        ru = get_wikidata_ru_candidates(now)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Wikidata (РФ) недоступен: %s", describe_error(exc))
 
-    if len(wikidata_candidates) >= 10:
-        selected = wikidata_candidates[:30]
+    LOG.info("Wikidata: %s мировых + %s российских кандидатов", len(world), len(ru))
+
+    if len(world) + len(ru) >= 10:
+        selected = dedupe_candidates(
+            sorted(world, key=lambda item: item["sitelinks"], reverse=True)[:24]
+            + sorted(ru, key=lambda item: item["sitelinks"], reverse=True)[:16]
+        )
     else:
-        wiki_candidates: list[tuple[str, int]] = []
+        wiki: list[dict] = []
         try:
-            wiki_candidates = get_wikipedia_candidates(now)
-            LOG.info("Wikipedia: %s кандидатов", len(wiki_candidates))
+            wiki = get_wikipedia_candidates(now)
+            LOG.info("Wikipedia: %s кандидатов", len(wiki))
         except Exception as exc:  # noqa: BLE001
             LOG.warning("Wikipedia недоступна: %s", describe_error(exc))
-        selected = stratify_candidates(
-            dedupe_candidates(wikidata_candidates + wiki_candidates), 60
-        )
+        selected = stratify_candidates(dedupe_candidates(world + ru + wiki), 60)
 
     LOG.info(
-        "Проверяю %s кандидатов (имя, год рождения): %s",
+        "Проверяю %s кандидатов: %s",
         len(selected),
-        ", ".join(f"{name} ({year})" for name, year in selected[:30]),
+        ", ".join(f"{item['name']} ({item['year']})" for item in selected[:30]),
+    )
+
+    # Один запрос к ru-wiki на всех кандидатов: это и есть «узнаваемость в РФ».
+    pageviews = get_ruwiki_pageviews(
+        [item.get("ru_title") or item["name"] for item in selected]
+    )
+    LOG.info(
+        "ru-wiki: просмотры найдены для %s из %s статей",
+        len(pageviews),
+        len(selected),
     )
 
     people: list[dict] = []
     with ThreadPoolExecutor(max_workers=6) as executor:
-        futures = {
-            executor.submit(fetch_tmdb_actor, cfg, name, year, now.year): name
-            for name, year in selected
-        }
+        futures = {}
+        for candidate in selected:
+            title = (candidate.get("ru_title") or candidate["name"]).strip().lower()
+            future = executor.submit(
+                fetch_tmdb_actor,
+                cfg,
+                candidate["name"],
+                candidate["year"],
+                now.year,
+                candidate["sitelinks"],
+                pageviews.get(title, 0),
+                candidate["is_ru"],
+            )
+            futures[future] = candidate
+
         for future in as_completed(futures):
             try:
                 person = future.result()
@@ -960,7 +1336,36 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
                 people.append(person)
 
     by_id = {person["id"]: person for person in people}
-    return sorted(by_id.values(), key=lambda person: person["popularity"], reverse=True)[:limit]
+    ranked = sorted(by_id.values(), key=lambda person: person["fame"], reverse=True)
+
+    final = ranked[:limit]
+    if cfg.ru_quota > 0:
+        ru_people = [person for person in ranked if person.get("is_ru")]
+        have_ru = sum(1 for person in final if person.get("is_ru"))
+        if ru_people and have_ru < cfg.ru_quota:
+            addition = next((person for person in ru_people if person not in final), None)
+            if addition is not None:
+                final.append(addition)
+                while len(final) > limit:
+                    for index in range(len(final) - 1, -1, -1):
+                        if not final[index].get("is_ru"):
+                            final.pop(index)
+                            break
+                    else:
+                        final.pop()
+                final.sort(key=lambda person: person["fame"], reverse=True)
+                LOG.info("Квота РФ: добавлен %s", addition["name"])
+
+    LOG.info(
+        "Топ по fame: %s",
+        "; ".join(
+            f"{person['name']} — {person['fame']:.2f}"
+            + (" [РФ]" if person.get("is_ru") else "")
+            for person in final
+        )
+        or "нет",
+    )
+    return final
 
 
 # ---------------------------------------------------------------------------
@@ -1344,11 +1749,16 @@ def main(argv=None) -> int:
 
     LOG.info("Собираем дайджест за %s", today)
     LOG.info(
-        "Критерии: новости — окно %s ч, минимум просмотров %s, сортировка по просмотрам; "
-        "именинники — живые, родились в этот день, popularity TMDB ≥ %s",
+        "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала; "
+        "каналы: %s",
         cfg.news_max_age_hours,
         cfg.min_news_views or "без ограничения",
-        MIN_POPULARITY,
+        ", ".join("@" + url.rsplit("/", 1)[-1] for url in cfg.channel_urls),
+    )
+    LOG.info(
+        "Критерии: именинники — живые, родились в этот день, "
+        "fame = 0.45·ru-wiki + 0.35·языки + 0.20·TMDB, квота РФ ≥ %s",
+        cfg.ru_quota,
     )
 
     celebrities = get_birthday_actors(cfg, now)

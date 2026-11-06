@@ -44,6 +44,8 @@ jobs:
       # Необязательные настройки отбора (Settings → Variables → Actions):
       MIN_NEWS_VIEWS: ${{ vars.MIN_NEWS_VIEWS }}
       NEWS_MAX_AGE_HOURS: ${{ vars.NEWS_MAX_AGE_HOURS }}
+      CHANNEL_URLS: ${{ vars.CHANNEL_URLS }}
+      RU_ACTOR_QUOTA: ${{ vars.RU_ACTOR_QUOTA }}
 
     steps:
       - name: Скачивание кода
