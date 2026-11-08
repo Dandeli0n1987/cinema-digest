@@ -83,6 +83,9 @@ DEFAULT_MODELS = (
 TMDB_API = "https://api.themoviedb.org/3"
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 WDQS_URL = "https://query.wikidata.org/sparql"
+# Резервный SPARQL-эндпоинт: WDQS регулярно отдаёт 60-секундные таймауты,
+# а QLever отвечает за секунды и тоже умеет wikibase:sitelinks.
+QLEVER_URL = "https://qlever.cs.uni-freiburg.de/api/wikidata"
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 
 MIN_POPULARITY = 0.5
@@ -1097,6 +1100,11 @@ def get_ruwiki_pageviews(titles) -> dict[str, int]:
     return result
 
 
+def _year_from_tmdb_date(value) -> int | None:
+    match = re.match(r"^\+?(\d{4})", str(value or ""))
+    return int(match.group(1)) if match else None
+
+
 def fetch_tmdb_actor(
     cfg: Config,
     query: str,
@@ -1123,31 +1131,61 @@ def fetch_tmdb_actor(
             LOG.info("TMDB: %s — не найден или без фото", name)
             return None
 
-        person = results[0]
-        popularity = float(person.get("popularity", 0) or 0)
-        if popularity < MIN_POPULARITY:
-            LOG.info(
-                "TMDB: %s — popularity %.1f < %.1f, пропускаю",
-                name,
-                popularity,
-                MIN_POPULARITY,
-            )
+        # По имени TMDB часто отдаёт однофамильца: «Майкл Джексон» — это
+        # умерший певец, а не актёр, родившийся в этот день. Сверяем год
+        # рождения и deathday, иначе в именинники попадает не тот человек.
+        chosen = None
+        for person in results[:5]:
+            popularity = float(person.get("popularity", 0) or 0)
+            if popularity < MIN_POPULARITY:
+                LOG.info(
+                    "TMDB: %s — popularity %.1f < %.1f, пропускаю",
+                    name,
+                    popularity,
+                    MIN_POPULARITY,
+                )
+                continue
+
+            try:
+                details = get_json(
+                    f"{TMDB_API}/person/{person['id']}",
+                    params={
+                        **auth_params,
+                        "language": "ru-RU",
+                        "append_to_response": "movie_credits",
+                    },
+                    headers=headers,
+                    timeout=8,
+                )
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("TMDB credits (%s): %s", name, describe_error(exc))
+                continue
+
+            tmdb_year = _year_from_tmdb_date(details.get("birthday"))
+            if tmdb_year is not None and tmdb_year != birth_year:
+                LOG.info(
+                    "TMDB: %s — однофамилец (родился %s, ждали %s), пропускаю",
+                    name,
+                    tmdb_year,
+                    birth_year,
+                )
+                continue
+            if details.get("deathday"):
+                LOG.info(
+                    "TMDB: %s — умер (%s), пропускаю",
+                    name,
+                    details["deathday"],
+                )
+                continue
+
+            chosen = (person, details, popularity)
+            break
+
+        if chosen is None:
+            LOG.info("TMDB: %s — нет живого человека с подходящим годом рождения", name)
             return None
 
-        details: dict = {}
-        try:
-            details = get_json(
-                f"{TMDB_API}/person/{person['id']}",
-                params={
-                    **auth_params,
-                    "language": "ru-RU",
-                    "append_to_response": "movie_credits",
-                },
-                headers=headers,
-                timeout=8,
-            )
-        except Exception as exc:  # noqa: BLE001
-            LOG.warning("TMDB credits (%s): %s", name, describe_error(exc))
+        person, details, popularity = chosen
 
         display_name = person.get("name", name)
         if not re.search(r"[а-яё]", display_name, re.IGNORECASE) and re.search(
@@ -1201,6 +1239,9 @@ def _wikidata_birthday_candidates(
 ) -> list[dict]:
     """Ищет QID-ы родившихся в этот день. Без OPTIONAL и label service — они валят WDQS."""
     query = f"""
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+PREFIX wikibase: <http://wikiba.se/ontology#>
 SELECT DISTINCT ?person ?dob ?sitelinks WHERE {{
   ?person wdt:P31 wd:Q5 ;
           wdt:P569 ?dob ;
@@ -1214,13 +1255,25 @@ SELECT DISTINCT ?person ?dob ?sitelinks WHERE {{
 ORDER BY DESC(?sitelinks)
 LIMIT {limit}
 """
-    data = get_json(
-        WDQS_URL,
-        session=WDQS_ONCE if subject_filter else None,
-        params={"query": query, "format": "json"},
-        headers={"Accept": "application/sparql-results+json"},
-        timeout=45 if subject_filter else 60,
-    )
+    data = None
+    last_error: Exception | None = None
+    for endpoint in (WDQS_URL, QLEVER_URL):
+        try:
+            data = get_json(
+                endpoint,
+                session=WDQS_ONCE,
+                params={"query": query, "format": "json"},
+                headers={"Accept": "application/sparql-results+json"},
+                timeout=45,
+            )
+            if endpoint == QLEVER_URL:
+                LOG.info("Wikidata: WDQS не ответил, использую QLever")
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            LOG.warning("Wikidata %s: %s", endpoint.split("/")[2], describe_error(exc))
+    if data is None:
+        raise last_error or RuntimeError("Wikidata недоступен")
 
     result: list[dict] = []
     for row in (data.get("results") or {}).get("bindings", []):
