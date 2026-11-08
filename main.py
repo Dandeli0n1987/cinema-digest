@@ -1694,7 +1694,6 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
     if cfg.ru_quota > 0:
         final = apply_ru_quota(ranked, limit, cfg.ru_quota, cfg.ru_quota_min_fame)
 
-    picked_ids = {person["id"] for person in final}
     kept = limit_to_known_actors(final, cfg.min_actor_fame)
     kept_ids = {person["id"] for person in kept}
     dropped = [person for person in final if person["id"] not in kept_ids]
