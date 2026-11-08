@@ -112,6 +112,12 @@ RUWIKI_PAGEVIEWS_DAYS = 30
 RU_QUOTA_MIN_FAME = 2.4
 RU_QUOTA_MIN_RU_VIEWS = 15000
 
+# Порог известности для именинников: ниже него в пост попадают актёры,
+# которых аудитория не знает (нишевые сериалы, второстепенные роли).
+# Лучше показать двух человек, чем добивать список до четырёх ноунеймами.
+MIN_ACTOR_FAME = 2.3
+MIN_ACTORS = 2
+
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 # Слова, по которым пост считаем «не новостью».
@@ -229,6 +235,7 @@ class Config:
     news_max_age_hours: int
     ru_quota: int
     ru_quota_min_fame: float
+    min_actor_fame: float
 
 
 def _env_bool(name: str) -> bool:
@@ -324,6 +331,7 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         news_max_age_hours=_env_int("NEWS_MAX_AGE_HOURS", 24),
         ru_quota=_env_int("RU_ACTOR_QUOTA", 1),
         ru_quota_min_fame=_env_float("RU_QUOTA_MIN_FAME", RU_QUOTA_MIN_FAME),
+        min_actor_fame=_env_float("MIN_ACTOR_FAME", MIN_ACTOR_FAME),
     )
 
 
@@ -1579,6 +1587,22 @@ def split_weak_ru(
     return kept, dropped
 
 
+def limit_to_known_actors(
+    people: list[dict],
+    min_fame: float = MIN_ACTOR_FAME,
+    min_count: int = MIN_ACTORS,
+) -> list[dict]:
+    """Отбрасывает из топа актёров ниже порога известности.
+
+    Если после отсечения осталось меньше `min_count` человек, возвращаем
+    верхушку как есть: пустой блок именинников хуже слабого дня.
+    """
+    if not people:
+        return people
+    strong = [person for person in people if person.get("fame", 0) >= min_fame]
+    return strong if len(strong) >= min_count else people[:min_count]
+
+
 def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[dict]:
     world: list[dict] = []
     ru: list[dict] = []
@@ -1669,6 +1693,18 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
     final = ranked[:limit]
     if cfg.ru_quota > 0:
         final = apply_ru_quota(ranked, limit, cfg.ru_quota, cfg.ru_quota_min_fame)
+
+    picked_ids = {person["id"] for person in final}
+    kept = limit_to_known_actors(final, cfg.min_actor_fame)
+    kept_ids = {person["id"] for person in kept}
+    dropped = [person for person in final if person["id"] not in kept_ids]
+    if dropped:
+        LOG.info(
+            "Ниже порога fame %.2f отброшено: %s",
+            cfg.min_actor_fame,
+            ", ".join(f"{person['name']} ({person['fame']:.2f})" for person in dropped),
+        )
+    final = kept
 
     LOG.info(
         "Топ по fame: %s",
@@ -2094,7 +2130,10 @@ def main(argv=None) -> int:
     LOG.info(
         "Критерии: именинники — живые, родились в этот день, "
         "fame = 0.45·ru-wiki + 0.35·языки + 0.20·TMDB, "
+        "порог fame ≥ %.2f (минимум %s человек), "
         "квота РФ ≥ %s (fame ≥ %.2f и ru-wiki ≥ %s)",
+        cfg.min_actor_fame,
+        MIN_ACTORS,
         cfg.ru_quota,
         cfg.ru_quota_min_fame,
         RU_QUOTA_MIN_RU_VIEWS,

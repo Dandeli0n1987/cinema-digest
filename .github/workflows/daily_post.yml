@@ -47,6 +47,7 @@ jobs:
       CHANNEL_URLS: ${{ vars.CHANNEL_URLS }}
       RU_ACTOR_QUOTA: ${{ vars.RU_ACTOR_QUOTA }}
       RU_QUOTA_MIN_FAME: ${{ vars.RU_QUOTA_MIN_FAME }}
+      MIN_ACTOR_FAME: ${{ vars.MIN_ACTOR_FAME }}
 
     steps:
       - name: Скачивание кода
