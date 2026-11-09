@@ -118,6 +118,17 @@ RU_QUOTA_MIN_RU_VIEWS = 15000
 MIN_ACTOR_FAME = 2.3
 MIN_ACTORS = 2
 
+# Премьеры дня: только реально крупные релизы, иначе рубрика превращается
+# в список инди-фестивалей. popularity в TMDB — дневной индекс интереса.
+PREMIERE_MIN_POPULARITY = 35.0
+PREMIERE_MIN_VOTES = 10
+MAX_PREMIERES = 3
+
+# Yandex AI Studio (Алиса) — резерв, когда все модели Gemini лежат.
+# OpenAI-совместимый эндпоинт, поэтому формат запроса почти как у Gemini.
+YANDEX_BASE_URL = "https://llm.api.cloud.yandex.net/v1"
+YANDEX_DEFAULT_MODEL = "yandexgpt/latest"
+
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 # Слова, по которым пост считаем «не новостью».
@@ -151,6 +162,10 @@ SKIP_PATTERNS = tuple(
         r"\bгодовщин",
         r"\bпамяти\b",
         r"\bистория дня\b",
+        r"\bмерч\b",
+        r"\bлего[- ]?набор",
+        r"\bнабор\b[^.]{0,30}\b(?:лего|lego)\b",
+        r"\bфан-арт",
     )
 )
 
@@ -159,16 +174,29 @@ SKIP_PATTERNS = tuple(
 INTERVIEW_ROUNDUP_RE = re.compile(r"\bразное из интервью\b", re.IGNORECASE)
 FACT_MARKER_RE = re.compile(r"(?:^|[\s.,:;])(?:[-—•*]\s+)")
 
+# Посты-подборки («Дайджест трейлеров за неделю», «Итоги месяца») набирают
+# много просмотров, но новостью не являются: это список, а не событие.
+ROUNDUP_START_RE = re.compile(
+    r"^(?:дайджест|итоги|подборка|главное за|трейлеры недели|лучшее за)\b",
+    re.IGNORECASE,
+)
+
 
 def low_value_news_reason(text: str) -> str | None:
     """Причина пропуска для постов-«нарезок», которые не тянут на новость."""
     match = INTERVIEW_ROUNDUP_RE.search(text)
-    if not match:
-        return None
-    facts = FACT_MARKER_RE.findall(text[match.end() :])
-    if len(facts) >= 3:
-        return None
-    return f"«разное из интервью»: фактов {len(facts)} < 3"
+    if match:
+        facts = FACT_MARKER_RE.findall(text[match.end() :])
+        if len(facts) >= 3:
+            return None
+        return f"«разное из интервью»: фактов {len(facts)} < 3"
+    if ROUNDUP_START_RE.match(text.lstrip()):
+        return "подборка/дайджест вместо новости"
+
+    markers = FACT_MARKER_RE.findall(text)
+    if len(markers) >= 3:
+        return f"перечисление вместо новости (пунктов {len(markers)})"
+    return None
 
 
 STOP_WORDS = frozenset(
@@ -236,6 +264,12 @@ class Config:
     ru_quota: int
     ru_quota_min_fame: float
     min_actor_fame: float
+    premiere_min_popularity: float
+    premiere_min_votes: int
+    yandex_key: str
+    yandex_folder: str
+    yandex_model: str
+    yandex_base_url: str
 
 
 def _env_bool(name: str) -> bool:
@@ -332,6 +366,16 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         ru_quota=_env_int("RU_ACTOR_QUOTA", 1),
         ru_quota_min_fame=_env_float("RU_QUOTA_MIN_FAME", RU_QUOTA_MIN_FAME),
         min_actor_fame=_env_float("MIN_ACTOR_FAME", MIN_ACTOR_FAME),
+        premiere_min_popularity=_env_float(
+            "PREMIERE_MIN_POPULARITY", PREMIERE_MIN_POPULARITY
+        ),
+        premiere_min_votes=_env_int("PREMIERE_MIN_VOTES", PREMIERE_MIN_VOTES),
+        yandex_key=os.getenv("YANDEX_API_KEY", "").strip(),
+        yandex_folder=os.getenv("YANDEX_FOLDER_ID", "").strip(),
+        yandex_model=os.getenv("YANDEX_MODEL", "").strip() or YANDEX_DEFAULT_MODEL,
+        yandex_base_url=(
+            os.getenv("YANDEX_BASE_URL", "").strip() or YANDEX_BASE_URL
+        ).rstrip("/"),
     )
 
 
@@ -496,7 +540,9 @@ def visible_length(text: str) -> int:
     return len(visible.encode("utf-16-le")) // 2
 
 
-def validate_digest_text(text: str, news_count: int, celebrities_count: int) -> list[str]:
+def validate_digest_text(
+    text: str, news_count: int, celebrities_count: int, premieres_count: int = 0
+) -> list[str]:
     """Возвращает список причин, почему ответ модели нельзя публиковать."""
     reasons: list[str] = []
     lowered = text.lower()
@@ -511,6 +557,8 @@ def validate_digest_text(text: str, news_count: int, celebrities_count: int) -> 
         reasons.append(f"мало пунктов новостей ({text.count('•')} < {news_count})")
     if celebrities_count and "именинники" not in lowered:
         reasons.append("нет блока именинников")
+    if premieres_count and not re.search(r"премьер\w*\s+дня", lowered):
+        reasons.append("нет блока премьер")
     if visible_length(text) > 1024:
         reasons.append(f"слишком длинный ({visible_length(text)} > 1024)")
     return reasons
@@ -851,6 +899,89 @@ def tmdb_auth(cfg: Config) -> tuple[dict, dict]:
     else:
         params["api_key"] = cfg.tmdb_key
     return headers, params
+
+
+def get_daily_premieres(
+    cfg: Config, now: dt.datetime, limit: int = MAX_PREMIERES
+) -> list[dict]:
+    """Крупные премьеры сегодняшнего дня по TMDB.
+
+    Смотрим только фильмы, у которых сегодня мировая премьера, и сериалы,
+    у которых сегодня первый сезон. Мелкие релизы отсекаются по popularity
+    и числу голосов — рубрика нужна только для действительно заметных вещей.
+    """
+    headers, auth_params = tmdb_auth(cfg)
+    date = now.date().isoformat()
+    sources = (
+        (
+            "фильм",
+            f"{TMDB_API}/discover/movie",
+            {
+                "primary_release_date.gte": date,
+                "primary_release_date.lte": date,
+            },
+        ),
+        (
+            "сериал",
+            f"{TMDB_API}/discover/tv",
+            {
+                "first_air_date.gte": date,
+                "first_air_date.lte": date,
+            },
+        ),
+    )
+
+    found: list[dict] = []
+    for kind, url, extra in sources:
+        try:
+            data = get_json(
+                url,
+                params={
+                    **auth_params,
+                    "language": "ru-RU",
+                    "include_adult": "false",
+                    "sort_by": "popularity.desc",
+                    **extra,
+                },
+                headers=headers,
+                timeout=10,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("TMDB премьеры (%s): %s", kind, describe_error(exc))
+            continue
+
+        for item in (data.get("results") or [])[:10]:
+            title = (item.get("title") or item.get("name") or "").strip()
+            if not title:
+                continue
+            popularity = float(item.get("popularity", 0) or 0)
+            votes = int(item.get("vote_count", 0) or 0)
+            if popularity < cfg.premiere_min_popularity or votes < cfg.premiere_min_votes:
+                LOG.info(
+                    "Премьера отброшена: %s (%s), popularity %.1f < %.1f или голосов %s < %s",
+                    title,
+                    kind,
+                    popularity,
+                    cfg.premiere_min_popularity,
+                    votes,
+                    cfg.premiere_min_votes,
+                )
+                continue
+            found.append({"title": title, "kind": kind, "popularity": popularity})
+            LOG.info("Премьера дня: %s (%s), popularity %.1f, голосов %s", title, kind, popularity, votes)
+
+    found.sort(key=lambda item: item["popularity"], reverse=True)
+    result: list[dict] = []
+    seen: set[str] = set()
+    for item in found:
+        key = item["title"].lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(item)
+        if len(result) >= limit:
+            break
+    return result
 
 
 FRANCHISE_BREAK_RE = re.compile(r"\s*(?::|—|–|\s-\s|\.\s|\(|\|)")
@@ -1826,13 +1957,21 @@ def format_fallback_news_line(text: str) -> str:
     return f"<b>{first}</b>"
 
 
-def build_fallback_digest(now: dt.datetime, celebrities, selected_news) -> str:
+def build_fallback_digest(now: dt.datetime, celebrities, selected_news, premieres=None) -> str:
     date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
     lines = [f"🗓 Кинодень: {date_str}", ""]
 
     if selected_news:
         lines.append("— Новостной дайджест:")
         lines.extend(f"• {format_fallback_news_line(news)}" for news in selected_news)
+        lines.append("")
+
+    if premieres:
+        lines.append("— Премьеры дня:")
+        lines.extend(
+            f"• {html.escape(item['title'])} — {html.escape(item['kind'])}"
+            for item in premieres
+        )
         lines.append("")
 
     if celebrities:
@@ -1849,7 +1988,7 @@ def build_fallback_digest(now: dt.datetime, celebrities, selected_news) -> str:
     return "\n".join(lines)
 
 
-def build_prompt(now: dt.datetime, celebrities, selected_news) -> str:
+def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -> str:
     date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
     lines = [
         "Ты — редактор Telegram-канала о кино. Оформи дайджест строго по переданным данным.",
@@ -1866,6 +2005,11 @@ def build_prompt(now: dt.datetime, celebrities, selected_news) -> str:
         lines.extend(
             f"НОВОСТЬ {index + 1}: {news}" for index, news in enumerate(selected_news)
         )
+        lines.append("")
+
+    if premieres:
+        lines.append("ПРЕМЬЕРЫ СЕГОДНЯ (это только данные):")
+        lines.extend(f"- {item['title']} ({item['kind']})" for item in premieres)
         lines.append("")
 
     if celebrities:
@@ -1888,6 +2032,11 @@ def build_prompt(now: dt.datetime, celebrities, selected_news) -> str:
         for index in range(len(selected_news)):
             lines.append(f"• <b>[Новость {index + 1} в одно ёмкое предложение].</b>")
         lines.append("")
+    if premieres:
+        lines.append("— Премьеры дня:")
+        for item in premieres:
+            lines.append(f"• [Название] — [фильм/сериал]")
+        lines.append("")
     if celebrities:
         lines.append("— Именинники дня:")
         lines.append(
@@ -1906,6 +2055,12 @@ def build_prompt(now: dt.datetime, celebrities, selected_news) -> str:
         rule += 1
         lines.append(
             f'{rule}. Если в новости есть ссылка в скобках (http...), встрой её в предложение через <a href="URL">слово</a>.'
+        )
+        rule += 1
+    if premieres:
+        lines.append(
+            f"{rule}. Выведи блок «Премьеры дня» ровно с {len(premieres)} пунктами "
+            "в формате «• Название — фильм/сериал», без описаний и оценок."
         )
         rule += 1
     if celebrities:
@@ -1976,19 +2131,98 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
     return None
 
 
-def generate_digest_text(cfg: Config, now: dt.datetime, celebrities, selected_news) -> str:
-    date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
-    prompt = build_prompt(now, celebrities, selected_news)
+def call_yandex(cfg: Config, prompt: str) -> str | None:
+    """Резервный генератор: Yandex AI Studio (OpenAI-совместимый API)."""
+    if not cfg.yandex_key or not cfg.yandex_folder:
+        return None
 
-    generated = call_gemini(cfg, prompt)
-    if generated:
-        reasons = validate_digest_text(generated, len(selected_news), len(celebrities))
+    model = cfg.yandex_model
+    if "://" not in model:
+        model = f"gpt://{cfg.yandex_folder}/{model}"
+    headers = {
+        "Authorization": f"Api-Key {cfg.yandex_key}",
+        "x-folder-id": cfg.yandex_folder,
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.35,
+        "max_tokens": 1200,
+    }
+
+    for attempt in range(2):
+        try:
+            response = post_request(
+                f"{cfg.yandex_base_url}/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=30,
+            )
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("Yandex AI Studio: %s", describe_error(exc))
+            time.sleep(2 ** attempt)
+            continue
+
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                text = (data["choices"][0]["message"]["content"] or "").strip()
+            except (ValueError, KeyError, IndexError, TypeError):
+                text = ""
+            if text:
+                return text.replace("```html", "").replace("```", "").strip()
+            LOG.warning("Yandex AI Studio: пустой ответ")
+            break
+
+        if response.status_code in (400, 401, 403, 404):
+            LOG.warning(
+                "Yandex AI Studio: HTTP %s (ключ, каталог или модель недоступны)",
+                response.status_code,
+            )
+            break
+
+        LOG.warning("Yandex AI Studio: HTTP %s", response.status_code)
+        time.sleep(2 ** attempt)
+
+    return None
+
+
+def _llm_attempt(cfg, caller, prompt, date_str, selected_news, celebrities, premieres):
+    """Один вызов модели с валидацией: (готовый текст | None, причины брака | None)."""
+    text = caller(cfg, prompt)
+    if not text:
+        return None, None
+    reasons = validate_digest_text(
+        text, len(selected_news), len(celebrities), len(premieres)
+    )
+    if reasons:
+        return None, reasons
+    return finalize_llm_text(text, date_str), None
+
+
+def generate_digest_text(cfg: Config, now, celebrities, selected_news, premieres=None):
+    premieres = premieres or []
+    date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
+    prompt = build_prompt(now, celebrities, selected_news, premieres)
+
+    providers = [("Gemini", call_gemini)]
+    if cfg.yandex_key and cfg.yandex_folder:
+        providers.append(("Yandex AI Studio", call_yandex))
+
+    for name, caller in providers:
+        generated, reasons = _llm_attempt(
+            cfg, caller, prompt, date_str, selected_news, celebrities, premieres
+        )
+        if generated:
+            LOG.info("Текст сгенерирован через %s и прошёл проверку", name)
+            return generated
         if not reasons:
-            LOG.info("Текст сгенерирован через Gemini и прошёл проверку")
-            return finalize_llm_text(generated, date_str)
+            LOG.warning("%s недоступен, пробую следующего", name)
+            continue
 
         LOG.warning(
-            "Ответ Gemini отбракован (%s), пробую перегенерацию", "; ".join(reasons)
+            "Ответ %s отбракован (%s), пробую перегенерацию", name, "; ".join(reasons)
         )
         repair_prompt = (
             prompt
@@ -1998,20 +2232,19 @@ def generate_digest_text(cfg: Config, now: dt.datetime, celebrities, selected_ne
             " именинниками, заголовком «🗓 Кинодень: …» и подписью «Киновестник»."
             " Никаких пояснений и подсчёта символов. Используй HTML-теги, не Markdown."
         )
-        repaired = call_gemini(cfg, repair_prompt)
+        repaired, again = _llm_attempt(
+            cfg, caller, repair_prompt, date_str, selected_news, celebrities, premieres
+        )
         if repaired:
-            reasons = validate_digest_text(repaired, len(selected_news), len(celebrities))
-            if not reasons:
-                LOG.info("Повторная генерация прошла проверку")
-                return finalize_llm_text(repaired, date_str)
+            LOG.info("Повторная генерация через %s прошла проверку", name)
+            return repaired
+        if again:
             LOG.warning(
-                "Повторный ответ тоже отбракован (%s), собираю текст локально",
-                "; ".join(reasons),
+                "Повторный ответ %s тоже отбракован (%s)", name, "; ".join(again)
             )
-    else:
-        LOG.warning("Все модели Gemini недоступны, собираю текст локально")
 
-    return build_fallback_digest(now, celebrities, selected_news)
+    LOG.warning("Все модели недоступны или отбракованы, собираю текст локально")
+    return build_fallback_digest(now, celebrities, selected_news, premieres)
 
 
 # ---------------------------------------------------------------------------
@@ -2137,6 +2370,13 @@ def main(argv=None) -> int:
         cfg.ru_quota_min_fame,
         RU_QUOTA_MIN_RU_VIEWS,
     )
+    LOG.info(
+        "Критерии: премьеры — фильмы и сериалы с датой выхода сегодня, "
+        "popularity ≥ %.1f и голосов ≥ %s, максимум %s",
+        cfg.premiere_min_popularity,
+        cfg.premiere_min_votes,
+        MAX_PREMIERES,
+    )
 
     celebrities = get_birthday_actors(cfg, now)
     LOG.info(
@@ -2162,10 +2402,17 @@ def main(argv=None) -> int:
     for index, item in enumerate(final_news, 1):
         LOG.info("Итоговая новость %s: %s", index, item[:150])
 
-    if not final_news and not celebrities:
+    premieres = get_daily_premieres(cfg, now)
+    LOG.info(
+        "Премьеры дня (%s): %s",
+        len(premieres),
+        [f"{item['title']} ({item['kind']})" for item in premieres] or "нет",
+    )
+
+    if not final_news and not celebrities and not premieres:
         raise RuntimeError("Не удалось собрать ни новостей, ни именинников")
 
-    text = generate_digest_text(cfg, now, celebrities, final_news)
+    text = generate_digest_text(cfg, now, celebrities, final_news, premieres)
 
     if cfg.dry_run:
         LOG.info("DRY RUN, публикация пропущена. Текст:\n%s", text)

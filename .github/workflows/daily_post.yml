@@ -36,6 +36,9 @@ jobs:
       TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      YANDEX_API_KEY: ${{ secrets.YANDEX_API_KEY }}
+      YANDEX_FOLDER_ID: ${{ secrets.YANDEX_FOLDER_ID }}
+      YANDEX_MODEL: ${{ vars.YANDEX_MODEL }}
       HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
       FORCE: ${{ github.event.inputs.force || 'false' }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
@@ -48,6 +51,8 @@ jobs:
       RU_ACTOR_QUOTA: ${{ vars.RU_ACTOR_QUOTA }}
       RU_QUOTA_MIN_FAME: ${{ vars.RU_QUOTA_MIN_FAME }}
       MIN_ACTOR_FAME: ${{ vars.MIN_ACTOR_FAME }}
+      PREMIERE_MIN_POPULARITY: ${{ vars.PREMIERE_MIN_POPULARITY }}
+      PREMIERE_MIN_VOTES: ${{ vars.PREMIERE_MIN_VOTES }}
 
     steps:
       - name: Скачивание кода
