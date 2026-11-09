@@ -216,6 +216,24 @@ STOP_WORDS = frozenset(
 
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]{4,}")
 QUOTE_RE = re.compile(r"«([^»]{2,})»")
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+# Заглавные слова — кандидаты в имена собственные. Нужны, чтобы ловить
+# одну и ту же новость из двух каналов, даже если она пересказана разными словами.
+PROPER_RE = re.compile(r"[А-ЯЁA-Z][А-Яа-яЁёA-Za-z0-9\-]{2,}")
+
+# Признаки того, что пост вообще про кино. Без них в дайджест попадают
+# случайные новости канала (заводы, политика, спорт).
+CINEMA_TOPIC_RE = re.compile(
+    r"\b(?:фильм|кино|сериал|трейлер|тизер|постер|акт[её]р|актрис|режисс|"
+    r"сценар|студи|премьер|прокат|сбор|бокс-офис|эпизод|сезон|франшиз|"
+    r"экранизац|анимац|мультфильм|фестивал|оскар|канн|венци|берлинале|"
+    r"комикс|супергеро|продолжени|спин-офф|каст|съёмк|съемк|сиквел|"
+    r"приквел|ремейк|адаптац|кинокомикс|премьера)\w*"
+    r"|\b(?:dc|marvel|netflix|hbo|disney|pixar|sony|paramount|universal|"
+    r"warner|amazon|hulu|a24|lionsgate|кинопоиск|иви|okko|wink|start)\b"
+    r"|\bstudios?\b",
+    re.IGNORECASE,
+)
 
 # Признаки того, что модель «проговорилась»: эхо правил, заглушки шаблона,
 # счётчик символов, Markdown вместо HTML. Такой текст в канал не уходит.
@@ -494,11 +512,27 @@ def strip_tags(value: str) -> str:
 
 
 def clean_words(text: str) -> set[str]:
+    text = URL_RE.sub(" ", text)
     return {
         word
         for word in TOKEN_RE.findall(text.lower())
         if word not in STOP_WORDS
     }
+
+
+def proper_nouns(text: str) -> set[str]:
+    """Имена собственные: заглавные слова, кроме начала предложения."""
+    text = URL_RE.sub(" ", text)
+    result: set[str] = set()
+    for match in PROPER_RE.finditer(text):
+        word = match.group(0).strip("-")
+        if word.lower() in STOP_WORDS:
+            continue
+        before = text[: match.start()].rstrip()
+        if not before or before[-1] in ".!?…:":
+            continue
+        result.add(word.lower())
+    return result
 
 
 def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str | None:
@@ -508,6 +542,7 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
         return None
 
     quotes_a = {quote.strip().lower() for quote in QUOTE_RE.findall(text)}
+    proper_a = proper_nouns(text)
 
     for existing in existing_texts:
         words_b = clean_words(existing)
@@ -525,6 +560,13 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
         quotes_b = {quote.strip().lower() for quote in QUOTE_RE.findall(existing)}
         if quotes_a & quotes_b and jaccard >= 0.25:
             return f"общий тайтл + Жаккар {jaccard:.2f} с «{existing[:60]}»"
+
+        # Одна и та же новость, пересказанная разными словами: два общих имени
+        # (Джеймс Ганн + Питер Сафран) при небольшом пересечении лексики.
+        shared_proper = proper_a & proper_nouns(existing)
+        if len(shared_proper) >= 2 and jaccard >= 0.15:
+            names = ", ".join(sorted(shared_proper)[:3])
+            return f"общая тема ({names}) + Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
     return None
 
@@ -676,7 +718,7 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
     username = url.rstrip("/").rsplit("/", 1)[-1]
     stats = {
         "всего": 0, "старое": 0, "короткое": 0, "стоп-слово": 0,
-        "дубль": 0, "мало просмотров": 0, "принято": 0,
+        "не про кино": 0, "дубль": 0, "мало просмотров": 0, "принято": 0,
     }
 
     try:
@@ -748,6 +790,11 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
         if low_value:
             stats["стоп-слово"] += 1
             LOG.info("Пропуск новости [@%s] (%s): %s", username, low_value, text[:80])
+            continue
+
+        if not CINEMA_TOPIC_RE.search(text):
+            stats["не про кино"] += 1
+            LOG.info("Пропуск новости [@%s] (не про кино): %s", username, text[:80])
             continue
 
         reason = duplicate_reason(text, [post["text"] for post in posts])
@@ -822,10 +869,10 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
     for username, posts, stats in channels:
         LOG.info(
             "Канал @%s: всего %s | принято %s, старое %s, короткое %s, "
-            "стоп-слово %s, дубль %s, мало просмотров %s",
+            "стоп-слово %s, не про кино %s, дубль %s, мало просмотров %s",
             username, stats["всего"], stats["принято"], stats["старое"],
-            stats["короткое"], stats["стоп-слово"], stats["дубль"],
-            stats["мало просмотров"],
+            stats["короткое"], stats["стоп-слово"], stats["не про кино"],
+            stats["дубль"], stats["мало просмотров"],
         )
 
         views_list = [post["views"] for post in posts]
