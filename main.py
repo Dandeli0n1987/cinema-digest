@@ -217,9 +217,20 @@ STOP_WORDS = frozenset(
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]{4,}")
 QUOTE_RE = re.compile(r"«([^»]{2,})»")
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
-# Заглавные слова — кандидаты в имена собственные. Нужны, чтобы ловить
-# одну и ту же новость из двух каналов, даже если она пересказана разными словами.
-PROPER_RE = re.compile(r"[А-ЯЁA-Z][А-Яа-яЁёA-Za-z0-9\-]{2,}")
+
+# Слова, которые встречаются в любом киношном посте и ничего не говорят
+# о сюжете: «финальный трейлер» и подпись канала не должны склеивать
+# две разные новости в одну.
+GENERIC_NEWS_WORDS = frozenset(
+    """
+    трейлер тизер ролик постер кадры премьера премьеру премьеры премьере
+    сериал сериала сериале сериалы выйдет выходит вышли вышел вышла
+    покажет покажут показал показала показали официально эксклюзив
+    новый новая новое новые первый первая первое первые финальный финальная
+    главный главная главное главные история герой герои героя мир мира
+    гиковский вестник киновестник новости
+    """.split()
+)
 
 # Признаки того, что пост вообще про кино. Без них в дайджест попадают
 # случайные новости канала (заводы, политика, спорт).
@@ -229,8 +240,9 @@ CINEMA_TOPIC_RE = re.compile(
     r"экранизац|анимац|мультфильм|фестивал|оскар|канн|венци|берлинале|"
     r"комикс|супергеро|продолжени|спин-офф|каст|съёмк|съемк|сиквел|"
     r"приквел|ремейк|адаптац|кинокомикс|премьера)\w*"
-    r"|\b(?:dc|marvel|netflix|hbo|disney|pixar|sony|paramount|universal|"
+    r"|\b(?:dc|dcu|marvel|netflix|hbo|disney|pixar|sony|paramount|universal|"
     r"warner|amazon|hulu|a24|lionsgate|кинопоиск|иви|okko|wink|start)\b"
+    r"|\b(?:бэтмен|супермен|мстител|человек-паук|джокер|готэм)\w*"
     r"|\bstudios?\b",
     re.IGNORECASE,
 )
@@ -520,19 +532,17 @@ def clean_words(text: str) -> set[str]:
     }
 
 
-def proper_nouns(text: str) -> set[str]:
-    """Имена собственные: заглавные слова, кроме начала предложения."""
+def lead_words(text: str, limit: int = 14) -> set[str]:
+    """Значимые слова первого предложения: по ним видно, об одном ли событии речь."""
     text = URL_RE.sub(" ", text)
-    result: set[str] = set()
-    for match in PROPER_RE.finditer(text):
-        word = match.group(0).strip("-")
-        if word.lower() in STOP_WORDS:
-            continue
-        before = text[: match.start()].rstrip()
-        if not before or before[-1] in ".!?…:":
-            continue
-        result.add(word.lower())
-    return result
+    match = re.search(r"[.!?…](?:\s|$)", text)
+    head = text[: match.end()] if match else text
+    words = [
+        word
+        for word in TOKEN_RE.findall(head.lower())
+        if word not in STOP_WORDS and word not in GENERIC_NEWS_WORDS
+    ]
+    return set(words[:limit])
 
 
 def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str | None:
@@ -542,7 +552,7 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
         return None
 
     quotes_a = {quote.strip().lower() for quote in QUOTE_RE.findall(text)}
-    proper_a = proper_nouns(text)
+    lead_a = lead_words(text)
 
     for existing in existing_texts:
         words_b = clean_words(existing)
@@ -554,19 +564,24 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
             continue
 
         jaccard = len(intersection) / len(words_a | words_b)
-        if jaccard >= threshold:
+        # Общие «трейлер/сериал/подпись канала» сами по себе не делают
+        # новости одинаковыми: нужен хотя бы один значимый общий смысл.
+        significant = (words_a - GENERIC_NEWS_WORDS) & (words_b - GENERIC_NEWS_WORDS)
+        if jaccard >= threshold and (len(significant) >= 2 or jaccard >= 0.8):
             return f"Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
         quotes_b = {quote.strip().lower() for quote in QUOTE_RE.findall(existing)}
         if quotes_a & quotes_b and jaccard >= 0.25:
             return f"общий тайтл + Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
-        # Одна и та же новость, пересказанная разными словами: два общих имени
-        # (Джеймс Ганн + Питер Сафран) при небольшом пересечении лексики.
-        shared_proper = proper_a & proper_nouns(existing)
-        if len(shared_proper) >= 2 and jaccard >= 0.15:
-            names = ", ".join(sorted(shared_proper)[:3])
-            return f"общая тема ({names}) + Жаккар {jaccard:.2f} с «{existing[:60]}»"
+        # Одна и та же новость, пересказанная разными словами: в первых
+        # предложениях совпадает заметная часть значимых слов.
+        lead_b = lead_words(existing)
+        shared_lead = lead_a & lead_b
+        smallest = min(len(lead_a), len(lead_b))
+        if len(shared_lead) >= 2 and smallest and len(shared_lead) / smallest >= 0.25:
+            common = ", ".join(sorted(shared_lead)[:3])
+            return f"общий сюжет ({common}) с «{existing[:60]}»"
 
     return None
 
