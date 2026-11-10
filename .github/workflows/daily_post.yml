@@ -39,6 +39,8 @@ jobs:
       YANDEX_API_KEY: ${{ secrets.YANDEX_API_KEY }}
       YANDEX_FOLDER_ID: ${{ secrets.YANDEX_FOLDER_ID }}
       YANDEX_MODEL: ${{ vars.YANDEX_MODEL }}
+      YANDEX_MODELS: ${{ vars.YANDEX_MODELS }}
+      YANDEX_BASE_URL: ${{ vars.YANDEX_BASE_URL }}
       HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
       FORCE: ${{ github.event.inputs.force || 'false' }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}

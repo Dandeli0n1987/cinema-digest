@@ -298,7 +298,7 @@ class Config:
     premiere_min_votes: int
     yandex_key: str
     yandex_folder: str
-    yandex_model: str
+    yandex_models: tuple[str, ...]
     yandex_base_url: str
 
 
@@ -379,6 +379,13 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
     if not models:
         models = DEFAULT_MODELS
 
+    yandex_raw = os.getenv("YANDEX_MODELS", "").strip() or os.getenv(
+        "YANDEX_MODEL", ""
+    ).strip()
+    yandex_models = tuple(
+        part.strip() for part in yandex_raw.split(",") if part.strip()
+    ) or (YANDEX_DEFAULT_MODEL,)
+
     return Config(
         tg_token=_require_env("TELEGRAM_BOT_TOKEN"),
         tg_chat_id=_require_env("TELEGRAM_CHAT_ID"),
@@ -402,7 +409,7 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         premiere_min_votes=_env_int("PREMIERE_MIN_VOTES", PREMIERE_MIN_VOTES),
         yandex_key=os.getenv("YANDEX_API_KEY", "").strip(),
         yandex_folder=os.getenv("YANDEX_FOLDER_ID", "").strip(),
-        yandex_model=os.getenv("YANDEX_MODEL", "").strip() or YANDEX_DEFAULT_MODEL,
+        yandex_models=yandex_models,
         yandex_base_url=(
             os.getenv("YANDEX_BASE_URL", "").strip() or YANDEX_BASE_URL
         ).rstrip("/"),
@@ -2193,14 +2200,16 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
     return None
 
 
-def call_yandex(cfg: Config, prompt: str) -> str | None:
-    """Резервный генератор: Yandex AI Studio (OpenAI-совместимый API)."""
-    if not cfg.yandex_key or not cfg.yandex_folder:
-        return None
+def yandex_model_uri(folder: str, name: str) -> str:
+    """Полный URI модели: короткое имя дополняем каталогом, полный URI не трогаем."""
+    return name if "://" in name else f"gpt://{folder}/{name}"
 
-    model = cfg.yandex_model
-    if "://" not in model:
-        model = f"gpt://{cfg.yandex_folder}/{model}"
+
+def _call_yandex_model(
+    cfg: Config, model_name: str, prompt: str
+) -> tuple[str | None, bool]:
+    """Одна модель Yandex AI Studio. Возвращает (текст | None, ошибка авторизации)."""
+    model = yandex_model_uri(cfg.yandex_folder, model_name)
     headers = {
         "Authorization": f"Api-Key {cfg.yandex_key}",
         "x-folder-id": cfg.yandex_folder,
@@ -2222,7 +2231,7 @@ def call_yandex(cfg: Config, prompt: str) -> str | None:
                 timeout=30,
             )
         except Exception as exc:  # noqa: BLE001
-            LOG.warning("Yandex AI Studio: %s", describe_error(exc))
+            LOG.warning("Yandex AI Studio [%s]: %s", model_name, describe_error(exc))
             time.sleep(2 ** attempt)
             continue
 
@@ -2233,19 +2242,48 @@ def call_yandex(cfg: Config, prompt: str) -> str | None:
             except (ValueError, KeyError, IndexError, TypeError):
                 text = ""
             if text:
-                return text.replace("```html", "").replace("```", "").strip()
-            LOG.warning("Yandex AI Studio: пустой ответ")
-            break
+                return text.replace("```html", "").replace("```", "").strip(), False
+            LOG.warning("Yandex AI Studio [%s]: пустой ответ", model_name)
+            return None, False
 
-        if response.status_code in (400, 401, 403, 404):
+        if response.status_code in (401, 403):
             LOG.warning(
-                "Yandex AI Studio: HTTP %s (ключ, каталог или модель недоступны)",
+                "Yandex AI Studio [%s]: HTTP %s (ключ или каталог недоступны)",
+                model_name,
                 response.status_code,
             )
-            break
+            return None, True
 
-        LOG.warning("Yandex AI Studio: HTTP %s", response.status_code)
+        if response.status_code in (400, 404):
+            LOG.warning(
+                "Yandex AI Studio [%s]: HTTP %s (модель недоступна)",
+                model_name,
+                response.status_code,
+            )
+            return None, False
+
+        LOG.warning("Yandex AI Studio [%s]: HTTP %s", model_name, response.status_code)
         time.sleep(2 ** attempt)
+
+    return None, False
+
+
+def call_yandex(cfg: Config, prompt: str) -> str | None:
+    """Резервный генератор: Yandex AI Studio (OpenAI-совместимый API).
+
+    Пробуем модели по порядку из YANDEX_MODELS. Если первая отключена или
+    недоступна в каталоге, переходим к следующей.
+    """
+    if not cfg.yandex_key or not cfg.yandex_folder:
+        return None
+
+    for model_name in cfg.yandex_models:
+        text, auth_error = _call_yandex_model(cfg, model_name, prompt)
+        if text:
+            LOG.info("Yandex AI Studio: ответила модель %s", model_name)
+            return text
+        if auth_error:
+            break
 
     return None
 
