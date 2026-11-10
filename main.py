@@ -232,6 +232,27 @@ GENERIC_NEWS_WORDS = frozenset(
     """.split()
 )
 
+# Подпись канала в конце поста: попадает в данные для модели и оттуда
+# в готовый пост, поэтому вырезаем её ещё при разборе.
+CHANNEL_SIGNATURE_RE = re.compile(r"\s*📰\s*[^📰\n]{0,40}\s*$")
+
+# Профессия именинника по подразделению TMDB. Актёров не подписываем:
+# в рубрике «Именинники дня» это и так понятно. Для остальных — обязательно,
+# иначе в посте остаётся «Нил Гейман (66 лет)» без объяснения, кто это.
+PERSON_ROLES = {
+    "Directing": ("режиссёр", "режиссёр"),
+    "Writing": ("сценарист", "сценаристка"),
+    "Production": ("продюсер", "продюсер"),
+    "Sound": ("композитор", "композитор"),
+    "Camera": ("оператор", "оператор"),
+    "Editing": ("монтажёр", "монтажёр"),
+    "Art": ("художник-постановщик", "художница-постановщик"),
+    "Costume & Make-Up": ("художник по костюмам", "художница по костюмам"),
+    "Visual Effects": ("специалист по спецэффектам", "специалист по спецэффектам"),
+    "Lighting": ("осветитель", "осветитель"),
+    "Crew": ("кинематографист", "кинематографист"),
+}
+
 # Признаки того, что пост вообще про кино. Без них в дайджест попадают
 # случайные новости канала (заводы, политика, спорт).
 CINEMA_TOPIC_RE = re.compile(
@@ -501,6 +522,13 @@ def age_word(age: int) -> str:
     return "лет"
 
 
+def age_with_role(person: dict) -> str:
+    """«66 лет, сценарист»; у актёров профессия не добавляется."""
+    label = f"{person['age']} {age_word(person['age'])}"
+    role = (person.get("role") or "").strip()
+    return f"{label}, {role}" if role else label
+
+
 def parse_views(value: str) -> int:
     text = (
         value.strip()
@@ -539,13 +567,46 @@ def clean_words(text: str) -> set[str]:
     }
 
 
+# Грубое усечение русских окончаний: «бегущего» и «бегущий» должны совпасть.
+# Полноценный стеммер здесь не нужен, а лишняя зависимость — тем более.
+WORD_ENDINGS = tuple(
+    sorted(
+        """
+        иями ями ами ыми ими его ого ому ему ешь ете ишь ите ать ять ить еть
+        ует уют ают яют ает яет ов ев ий ый ой ей ая яя ое ее ые ие ую юю
+        ом ем ам ям ах ях ы и а я о е у ю ь
+        """.split(),
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def stem_token(word: str) -> str:
+    """Отрезает окончание, но не короче четырёх букв: «дюны» и «Дюна» — одно."""
+    for ending in WORD_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 4:
+            return word[: -len(ending)]
+    return word
+
+
+def quote_key(title: str) -> str:
+    """Название в кавычках без падежных окончаний: «Бегущего по лезвию» = «Бегущий по лезвию»."""
+    stems = [stem_token(word) for word in TOKEN_RE.findall(title.lower())]
+    return " ".join(stems)
+
+
+def strip_channel_signature(text: str) -> str:
+    return CHANNEL_SIGNATURE_RE.sub("", text).strip()
+
+
 def lead_words(text: str, limit: int = 14) -> set[str]:
     """Значимые слова первого предложения: по ним видно, об одном ли событии речь."""
     text = URL_RE.sub(" ", text)
     match = re.search(r"[.!?…](?:\s|$)", text)
     head = text[: match.end()] if match else text
     words = [
-        word
+        stem_token(word)
         for word in TOKEN_RE.findall(head.lower())
         if word not in STOP_WORDS and word not in GENERIC_NEWS_WORDS
     ]
@@ -558,7 +619,8 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
     if not words_a:
         return None
 
-    quotes_a = {quote.strip().lower() for quote in QUOTE_RE.findall(text)}
+    quotes_a = {quote_key(quote) for quote in QUOTE_RE.findall(text)}
+    quotes_a.discard("")
     lead_a = lead_words(text)
 
     for existing in existing_texts:
@@ -577,7 +639,8 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
         if jaccard >= threshold and (len(significant) >= 2 or jaccard >= 0.8):
             return f"Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
-        quotes_b = {quote.strip().lower() for quote in QUOTE_RE.findall(existing)}
+        quotes_b = {quote_key(quote) for quote in QUOTE_RE.findall(existing)}
+        quotes_b.discard("")
         if quotes_a & quotes_b and jaccard >= 0.25:
             return f"общий тайтл + Жаккар {jaccard:.2f} с «{existing[:60]}»"
 
@@ -791,6 +854,7 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             text,
         )
         text = strip_tags(text)
+        text = strip_channel_signature(text)
         views = parse_views(views_match.group(1)) if views_match else 0
 
         if len(text) < 40:
@@ -1313,6 +1377,17 @@ def _year_from_tmdb_date(value) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def person_role(details: dict) -> str:
+    """Профессия для подписи именинника. У актёров — пустая строка."""
+    department = (details.get("known_for_department") or "").strip()
+    if not department or department == "Acting":
+        return ""
+    male, female = PERSON_ROLES.get(
+        department, ("кинематографист", "кинематографист")
+    )
+    return female if details.get("gender") == 1 else male
+
+
 def fetch_tmdb_actor(
     cfg: Config,
     query: str,
@@ -1434,6 +1509,7 @@ def fetch_tmdb_actor(
             "ru_views": ru_views,
             "sitelinks": sitelinks,
             "is_ru": is_ru,
+            "role": person_role(details),
             "movies": movies,
             "photo_url": f"https://image.tmdb.org/t/p/w780{person['profile_path']}",
         }
@@ -2048,7 +2124,7 @@ def build_fallback_digest(now: dt.datetime, celebrities, selected_news, premiere
         for person in celebrities:
             lines.append(
                 f"• <u>{html.escape(person['name'])} "
-                f"(<i>{person['age']} {age_word(person['age'])}</i>)</u> - "
+                f"(<i>{age_with_role(person)}</i>)</u> - "
                 f"{html.escape(person['movies'])}"
             )
         lines.append("")
@@ -2084,7 +2160,7 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
     if celebrities:
         lines.append("ИМЕНИННИКИ (выведи всех):")
         lines.extend(
-            f"- {person['name']} ({person['age']} {age_word(person['age'])}) - {person['movies']}"
+            f"- {person['name']} ({age_with_role(person)}) - {person['movies']}"
             for person in celebrities
         )
         lines.append("")
@@ -2109,7 +2185,7 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
     if celebrities:
         lines.append("— Именинники дня:")
         lines.append(
-            "• <u>[Имя Фамилия] (<i>[возраст: год/года/лет]</i>)</u> - [фильмы в «»]"
+            "• <u>[Имя Фамилия] (<i>[возраст: год/года/лет, профессия если она дана]</i>)</u> - [фильмы в «»]"
         )
         lines.append("")
     lines.append('📰 <a href="https://t.me/vestnikkino">Киновестник</a>')
@@ -2137,8 +2213,20 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
             f"{rule}. Выведи всех {len(celebrities)} именинников и подпись «Киновестник» внизу."
         )
         rule += 1
+        lines.append(
+            f"{rule}. Если после возраста указана профессия (например, «сценарист»), "
+            "оставь её в скобках через запятую: «(<i>66 лет, сценарист</i>)». "
+            "Если профессии нет — только возраст."
+        )
+        rule += 1
     lines.append(f"{rule}. Не добавляй факты, которых нет в данных. Не меняй имена и возрасты.")
     rule += 1
+    if selected_news:
+        lines.append(
+            f"{rule}. Внутри новостей не упоминай канал-источник и не добавляй подписи "
+            "вида «📰 Гиковский Вестник»."
+        )
+        rule += 1
     lines.append(f"{rule}. Видимый текст — не более {MAX_VISIBLE_CHARS} символов.")
     rule += 1
     lines.append(
