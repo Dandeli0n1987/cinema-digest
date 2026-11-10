@@ -12,6 +12,7 @@
 Необязательные:
     TELEGRAM_ADMIN_CHAT_ID  — куда присылать алерты (workflow делает это сам)
     ALLOWED_USER_IDS        — ID пользователей, чьи сообщения считаются новостями
+                              (в чате публикации и в личке боту)
     CHANNEL_URLS            — каналы-источники через запятую (имя, @имя или ссылка)
     CHANNEL_URL             — один канал, если CHANNEL_URLS не задан
     RU_ACTOR_QUOTA          — сколько россиян гарантировать в посте (по умолчанию 1)
@@ -718,8 +719,10 @@ def finalize_llm_text(text: str, date_str: str) -> str:
 def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
     """Возвращает новости из чата и offset для подтверждения апдейтов.
 
-    Offset подтверждаем только после успешной публикации — если скрипт упадёт,
-    сообщения не потеряются.
+    Принимаются сообщения из чата публикации и личные сообщения боту от
+    пользователей из ALLOWED_USER_IDS — так новость можно прислать в личку,
+    не заходя в канал. Offset подтверждаем только после успешной публикации:
+    если скрипт упадёт, сообщения не потеряются.
     """
     cutoff = time.time() - 86_400
     highest_update_id = 0
@@ -745,15 +748,23 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
     for update in updates:
         highest_update_id = max(highest_update_id, int(update.get("update_id", 0)))
         message = update.get("message") or {}
-        chat_id = str((message.get("chat") or {}).get("id", ""))
-        if chat_id != str(cfg.tg_chat_id):
+        chat = message.get("chat") or {}
+        chat_id = str(chat.get("id", ""))
+        sender = message.get("from") or {}
+        # Личка боту: только от проверенных авторов, иначе любой желающий
+        # мог бы подсунуть новость в канал.
+        dm_from_allowed = (
+            chat.get("type") == "private"
+            and bool(cfg.allowed_user_ids)
+            and sender.get("id") in cfg.allowed_user_ids
+        )
+        if chat_id != str(cfg.tg_chat_id) and not dm_from_allowed:
             stats["чужой чат"] += 1
             continue
         if int(message.get("date", 0)) < cutoff:
             stats["старое"] += 1
             continue
 
-        sender = message.get("from") or {}
         if sender.get("is_bot"):
             stats["бот"] += 1
             continue

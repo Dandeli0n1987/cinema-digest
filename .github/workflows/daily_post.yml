@@ -55,6 +55,7 @@ jobs:
       MIN_ACTOR_FAME: ${{ vars.MIN_ACTOR_FAME }}
       PREMIERE_MIN_POPULARITY: ${{ vars.PREMIERE_MIN_POPULARITY }}
       PREMIERE_MIN_VOTES: ${{ vars.PREMIERE_MIN_VOTES }}
+      ALLOWED_USER_IDS: ${{ vars.ALLOWED_USER_IDS }}
 
     steps:
       - name: Скачивание кода
