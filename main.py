@@ -2221,6 +2221,13 @@ def _call_yandex_model(
         "temperature": 0.35,
         "max_tokens": 1200,
     }
+    # DeepSeek по умолчанию включает режим рассуждений и съедает весь лимит
+    # токенов на размышления, оставляя пустой content. Для дайджеста
+    # рассуждения не нужны — просим обычный режим.
+    if "deepseek" in model_name.lower():
+        payload["thinking"] = {"type": "disabled"}
+        payload["reasoning_effort"] = "none"
+        payload["max_tokens"] = 2000
 
     for attempt in range(2):
         try:
@@ -2238,12 +2245,23 @@ def _call_yandex_model(
         if response.status_code == 200:
             try:
                 data = response.json()
-                text = (data["choices"][0]["message"]["content"] or "").strip()
+                choice = data["choices"][0]
+                message = choice["message"]
+                text = (message.get("content") or "").strip()
             except (ValueError, KeyError, IndexError, TypeError):
+                data = {}
+                choice = {}
+                message = {}
                 text = ""
             if text:
                 return text.replace("```html", "").replace("```", "").strip(), False
-            LOG.warning("Yandex AI Studio [%s]: пустой ответ", model_name)
+            LOG.warning(
+                "Yandex AI Studio [%s]: пустой ответ (finish_reason=%s, usage=%s, поля=%s)",
+                model_name,
+                choice.get("finish_reason"),
+                data.get("usage"),
+                sorted(message),
+            )
             return None, False
 
         if response.status_code in (401, 403):
