@@ -579,7 +579,7 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
         lead_b = lead_words(existing)
         shared_lead = lead_a & lead_b
         smallest = min(len(lead_a), len(lead_b))
-        if len(shared_lead) >= 2 and smallest and len(shared_lead) / smallest >= 0.25:
+        if len(shared_lead) >= 3 and smallest and len(shared_lead) / smallest >= 0.25:
             common = ", ".join(sorted(shared_lead)[:3])
             return f"общий сюжет ({common}) с «{existing[:60]}»"
 
