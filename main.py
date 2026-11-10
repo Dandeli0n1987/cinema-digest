@@ -522,11 +522,17 @@ def age_word(age: int) -> str:
     return "лет"
 
 
-def age_with_role(person: dict) -> str:
-    """«66 лет, сценарист»; у актёров профессия не добавляется."""
-    label = f"{person['age']} {age_word(person['age'])}"
+def age_label(person: dict) -> str:
+    return f"{person['age']} {age_word(person['age'])}"
+
+
+def name_with_role(person: dict) -> str:
+    """«Сценарист Нил Гейман»; у актёров профессии нет — остаётся только имя."""
+    name = person["name"]
     role = (person.get("role") or "").strip()
-    return f"{label}, {role}" if role else label
+    if not role:
+        return name
+    return f"{role[0].upper()}{role[1:]} {name}"
 
 
 def parse_views(value: str) -> int:
@@ -2123,8 +2129,8 @@ def build_fallback_digest(now: dt.datetime, celebrities, selected_news, premiere
         lines.append("— Именинники дня:")
         for person in celebrities:
             lines.append(
-                f"• <u>{html.escape(person['name'])} "
-                f"(<i>{age_with_role(person)}</i>)</u> - "
+                f"• <u>{html.escape(name_with_role(person))} "
+                f"(<i>{age_label(person)}</i>)</u> - "
                 f"{html.escape(person['movies'])}"
             )
         lines.append("")
@@ -2160,7 +2166,7 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
     if celebrities:
         lines.append("ИМЕНИННИКИ (выведи всех):")
         lines.extend(
-            f"- {person['name']} ({age_with_role(person)}) - {person['movies']}"
+            f"- {name_with_role(person)} ({age_label(person)}) - {person['movies']}"
             for person in celebrities
         )
         lines.append("")
@@ -2185,7 +2191,7 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
     if celebrities:
         lines.append("— Именинники дня:")
         lines.append(
-            "• <u>[Имя Фамилия] (<i>[возраст: год/года/лет, профессия если она дана]</i>)</u> - [фильмы в «»]"
+            "• <u>[Профессия, если она дана] [Имя Фамилия] (<i>[возраст: год/года/лет]</i>)</u> - [фильмы в «»]"
         )
         lines.append("")
     lines.append('📰 <a href="https://t.me/vestnikkino">Киновестник</a>')
@@ -2214,9 +2220,9 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
         )
         rule += 1
         lines.append(
-            f"{rule}. Если после возраста указана профессия (например, «сценарист»), "
-            "оставь её в скобках через запятую: «(<i>66 лет, сценарист</i>)». "
-            "Если профессии нет — только возраст."
+            f"{rule}. Профессию именинника (например, «сценарист») поставь ПЕРЕД именем "
+            "с заглавной буквы: «Сценарист Нил Гейман», а в скобках оставь только возраст. "
+            "Если профессии нет — выведи только имя."
         )
         rule += 1
     lines.append(f"{rule}. Не добавляй факты, которых нет в данных. Не меняй имена и возрасты.")
