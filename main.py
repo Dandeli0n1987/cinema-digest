@@ -826,6 +826,20 @@ def visible_length(text: str) -> int:
     return len(visible.encode("utf-16-le")) // 2
 
 
+def news_block_count(text: str) -> int:
+    """Считает пункты только в блоке «Новостной дайджест»."""
+    match = re.search(r"новостной\s+дайджест\s*:?", text, re.IGNORECASE)
+    if not match:
+        return 0
+    block = text[match.end():]
+    stop = re.search(
+        r"(?m)^\s*(?:—|–|-)\s*(?:премьеры|именинники)\b", block, re.IGNORECASE
+    )
+    if stop:
+        block = block[: stop.start()]
+    return block.count("•")
+
+
 def validate_digest_text(
     text: str, news_count: int, celebrities_count: int, premieres_count: int = 0
 ) -> list[str]:
@@ -839,8 +853,12 @@ def validate_digest_text(
 
     if "кинодень" not in lowered:
         reasons.append("нет заголовка с датой")
-    if text.count("•") < max(news_count, 1) and news_count:
-        reasons.append(f"мало пунктов новостей ({text.count('•')} < {news_count})")
+    if news_count:
+        actual_news = news_block_count(text)
+        if actual_news < news_count:
+            reasons.append(f"мало пунктов новостей ({actual_news} < {news_count})")
+        elif actual_news > news_count:
+            reasons.append(f"лишние пункты новостей ({actual_news} > {news_count})")
     if celebrities_count and "именинники" not in lowered:
         reasons.append("нет блока именинников")
     if premieres_count and not re.search(r"премьер\w*\s+дня", lowered):
@@ -1411,6 +1429,82 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
             cluster["text"][:110],
         )
     return [cluster["text"] for cluster in selected]
+
+
+NEWS_SELECTION_PROMPT = """Ты — редактор ленты киноновостей.
+Выбери {want} самых значимых события из списка ниже.
+
+Что важнее (по убыванию):
+1. Увольнения, назначения и смены руководства студий, крупные сделки.
+2. Отмены и закрытия проектов, провалы в прокате, суды и скандалы.
+3. Кастинг, трейлеры, ремейки, светские новости.
+
+Не выбирай два пункта об одном и том же событии.
+Верни ТОЛЬКО JSON-массив номеров, например [2, 4, 5]. Без пояснений.
+
+СПИСОК:
+{items}
+"""
+
+
+def build_selection_prompt(candidates: list[str], want: int) -> str:
+    items = "\n".join(
+        f"{index}. {candidate}" for index, candidate in enumerate(candidates, 1)
+    )
+    return NEWS_SELECTION_PROMPT.format(want=want, items=items)
+
+
+def parse_news_selection(answer: str, total: int, want: int) -> list[int]:
+    """Достаёт номера из ответа модели. Пустой список — ответ не годится."""
+    match = re.search(r"\[[^\[\]]*\]", answer or "")
+    if not match:
+        return []
+    numbers = [int(value) for value in re.findall(r"\d+", match.group(0))]
+    picked: list[int] = []
+    for number in numbers:
+        if 1 <= number <= total and number not in picked:
+            picked.append(number)
+    # Модель должна вернуть ровно столько номеров, сколько просили: иначе
+    # непонятно, какой из лишних пунктов она считает менее важным.
+    return picked if len(picked) == want else []
+
+
+def select_best_news(cfg: Config, candidates: list[str], want: int) -> list[str]:
+    """Выбирает самые значимые новости силами модели.
+
+    Рейтинг «просмотры / медиана канала» измеряет популярность, а не масштаб
+    события: вирусный кастинг легко обгоняет смену руководства студии. Поэтому
+    из кандидатов выбирает модель, а при её недоступности остаются первые
+    новости по рейтингу.
+    """
+    if want <= 0:
+        return []
+    if len(candidates) <= want:
+        return list(candidates)
+
+    prompt = build_selection_prompt(candidates, want)
+    providers = [("Gemini", call_gemini)]
+    if cfg.yandex_key and cfg.yandex_folder:
+        providers.append(("Yandex AI Studio", call_yandex))
+
+    for name, caller in providers:
+        answer = caller(cfg, prompt)
+        picked = parse_news_selection(answer or "", len(candidates), want)
+        if not picked:
+            if answer:
+                LOG.warning(
+                    "%s вернул непонятный выбор новостей: %s", name, answer[:120]
+                )
+            continue
+        LOG.info(
+            "Модель %s выбрала новости: %s",
+            name,
+            ", ".join(f"№{number}" for number in picked),
+        )
+        return [candidates[number - 1] for number in picked]
+
+    LOG.warning("Модель не выбрала новости, беру %s первых по рейтингу", want)
+    return list(candidates[:want])
 
 
 # ---------------------------------------------------------------------------
@@ -2965,7 +3059,8 @@ def main(argv=None) -> int:
     LOG.info("Собираем дайджест за %s", today)
     LOG.info(
         "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала "
-        "(RSS — фиксированный %s), одна история из нескольких источников — один пункт; "
+        "(RSS — фиксированный %s), одна история из нескольких источников — один пункт, "
+        "из 6 кандидатов модель выбирает 3 самые значимые; "
         "каналы: %s; RSS: %s",
         cfg.news_max_age_hours,
         cfg.min_news_views or "без ограничения",
@@ -3006,9 +3101,16 @@ def main(argv=None) -> int:
     user_news, next_offset = get_user_submitted_news(cfg)
     final_news = list(user_news[:3])
     if len(final_news) < 3:
-        for post in get_top_channel_news(cfg, exclude_news=final_news, limit=6):
-            if not is_duplicate(post, final_news):
-                final_news.append(post)
+        candidates = get_top_channel_news(cfg, exclude_news=final_news, limit=6)
+        want = 3 - len(final_news)
+        chosen = select_best_news(cfg, candidates, want)
+        # Выбранная моделью новость могла оказаться дублем пользовательской —
+        # тогда добираем оставшихся кандидатов по рейтингу.
+        rest = [post for post in candidates if post not in chosen]
+        for post in chosen + rest:
+            if is_duplicate(post, final_news):
+                continue
+            final_news.append(post)
             if len(final_news) >= 3:
                 break
 
