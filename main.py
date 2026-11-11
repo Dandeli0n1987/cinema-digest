@@ -72,6 +72,10 @@ MONTHS_EN = {
 DEFAULT_CHANNEL_URL = "https://t.me/s/kinopoisk_soon"
 DEFAULT_CHANNEL_URLS = (DEFAULT_CHANNEL_URL, "https://t.me/s/qewbsnews")
 
+# Канал, куда публикуется дайджест. По нему восстанавливаем новости
+# прошлого кинодня, если в state.json их ещё нет.
+DEFAULT_DIGEST_URL = "https://t.me/s/vestnikkino"
+
 # Сколько новостей максимум брать с одного канала, чтобы пост не был монологом.
 MAX_NEWS_PER_CHANNEL = 2
 
@@ -754,6 +758,43 @@ def story_entities(text: str) -> set[str]:
     return entities
 
 
+def repeat_reason(new_text: str, previous_news) -> str | None:
+    """Почему новость повторяет прошлый кинодень.
+
+    Сначала проверяем ссылки: один и тот же материал не должен выйти дважды.
+    Затем — имена и названия: вчерашняя сага про DC остаётся той же сагой,
+    даже если сегодня пересказана другими словами. И только потом — общий
+    текст пересказа.
+    """
+    previous = [text for text in previous_news if text]
+    if not previous:
+        return None
+
+    urls = canonical_urls(new_text)
+    for text in previous:
+        shared_urls = urls & canonical_urls(text)
+        if shared_urls:
+            return f"та же ссылка: {sorted(shared_urls)[0]}"
+
+    entities = story_entities(new_text)
+    for text in previous:
+        shared_entities = entities & story_entities(text)
+        if len(shared_entities) >= 2:
+            common = ", ".join(sorted(shared_entities)[:3])
+            return f"общие имена: {common}"
+        # Вчера писали про того же человека, и сегодня совпадает не только
+        # имя, но и суть истории («уволили» → «причины увольнения»).
+        if len(shared_entities) == 1:
+            shared_words = (
+                (clean_words(new_text) - GENERIC_NEWS_WORDS)
+                & (clean_words(text) - GENERIC_NEWS_WORDS)
+            )
+            if len(shared_words) >= 4:
+                return f"имя и общий сюжет: {next(iter(shared_entities))}"
+
+    return duplicate_reason(new_text, previous)
+
+
 def cluster_stories(posts: list[dict]) -> list[dict]:
     """Склеивает пересказы одной новости в кластеры.
 
@@ -853,16 +894,32 @@ SIGNIFICANCE_MAJOR = tuple(
         r"\bслияни",
     )
 )
-SIGNIFICANCE_MINOR = tuple(
+# Трейлер — не просто «ещё одна новость»: его смотрят, и он приводит
+# зрителей в кино. Поэтому он выше кастинга и интервью, но ниже отмен и
+# увольнений. Если в тексте назван известный режиссёр, вес ещё выше.
+SIGNIFICANCE_TRAILER = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         r"\bтрейлер",
         r"\bтизер",
+    )
+)
+DIRECTOR_RE = re.compile(
+    r"Нолан|Спилберг|Тарантино|Скорсезе|Вильнёв|Вильнев|Бойл|Финчер|"
+    r"Кэмерон|Гервиг|Лантимос|Аронофски|Коппола|Джармуш|Дель Торо|"
+    r"Пак Чхан|Эдгар Райт|Мэттью Вон|Гай Ричи|Уэс Андерсон|Пол Томас|"
+    r"Снайдер|Малик|Иньярриту|Миядзаки|Звягинцев|Балагов|Серебренников|"
+    r"Бекмамбетов|Бондарчук",
+    re.IGNORECASE,
+)
+SIGNIFICANCE_MINOR = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
         r"\bпостер",
         r"\bкадр",
         r"\bфото",
-        r"\bснимется",
-        r"\bсыграет",
+        r"\bсним\w*",
+        r"\bсыгра\w*",
         r"\bисполнит роль",
         r"\bкастинг",
         r"\bприсоединил",
@@ -884,6 +941,7 @@ SIGNIFICANCE_MINOR = tuple(
         r"\bпоздрав",
     )
 )
+STILL_RE = re.compile(r"\b(?:кадр|постер|фото)\b", re.IGNORECASE)
 
 # Одна подборка не должна состоять из двух новостей об одной вселенной.
 FRANCHISE_PATTERNS = (
@@ -929,13 +987,36 @@ def lead_sentence(text: str) -> str:
 
 
 def significance_factor(text: str) -> float:
-    """Вес темы: 1.6 за крупное событие, 0.65 за трейлер/кастинг, иначе 1.0."""
+    """Вес темы: 1.6 за крупное событие, 1.4/1.6 за трейлер, 0.65 за остальное.
+
+    Тему определяет первое предложение: смерть или скандал в подробностях
+    не должны превращать кастинг в мажорную новость.
+    """
     lead = lead_sentence(text)
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
         return 1.6
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
+        return 1.6 if DIRECTOR_RE.search(lead) else 1.4
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
         return 0.65
     return 1.0
+
+
+def post_value(post: dict) -> tuple[int, int, int]:
+    """Чем полезнее пост при выборе между дублями.
+
+    Трейлер информативнее кадра или постера, а при равной теме решают
+    просмотры и объём текста.
+    """
+    text = post["text"]
+    lead = lead_sentence(text)
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
+        kind = 2
+    elif STILL_RE.search(text):
+        kind = 0
+    else:
+        kind = 1
+    return kind, post["views"], len(text)
 
 
 def story_franchise(text: str) -> str | None:
@@ -1251,12 +1332,6 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             LOG.info("Пропуск новости [@%s] (не про кино): %s", username, text[:80])
             continue
 
-        reason = duplicate_reason(text, [post["text"] for post in posts])
-        if reason:
-            stats["дубль"] += 1
-            LOG.info("Пропуск новости [@%s] (дубль: %s): %s", username, reason, text[:80])
-            continue
-
         if cfg.min_news_views and views < cfg.min_news_views:
             stats["мало просмотров"] += 1
             LOG.info(
@@ -1268,15 +1343,41 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             )
             continue
 
+        candidate = {
+            "text": shorten_news_text(text, 320),
+            "views": views,
+            "age_hours": age_hours,
+            "channel": username,
+        }
+
+        duplicate_index = None
+        duplicate = None
+        for index, post in enumerate(posts):
+            reason = duplicate_reason(text, [post["text"]])
+            if reason:
+                duplicate_index = index
+                duplicate = reason
+                break
+
+        if duplicate_index is not None:
+            stats["дубль"] += 1
+            # Один канал мог дать и кадр, и трейлер одной истории. Оставляем
+            # трейлер: он информативнее, даже если кадр вышел раньше.
+            if post_value(candidate) > post_value(posts[duplicate_index]):
+                posts[duplicate_index] = candidate
+                LOG.info(
+                    "Замена дубля [@%s] (%s): оставляю более информативный пост",
+                    username, duplicate,
+                )
+            else:
+                LOG.info(
+                    "Пропуск новости [@%s] (дубль: %s): %s",
+                    username, duplicate, text[:80],
+                )
+            continue
+
         stats["принято"] += 1
-        posts.append(
-            {
-                "text": shorten_news_text(text, 320),
-                "views": views,
-                "age_hours": age_hours,
-                "channel": username,
-            }
-        )
+        posts.append(candidate)
 
     return posts, stats
 
@@ -1451,7 +1552,9 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
     return posts, stats
 
 
-def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]:
+def get_top_channel_news(
+    cfg: Config, exclude_news, previous_news=None, limit: int = 6
+) -> list[str]:
     """Собирает новости из каналов и RSS и ранжирует их относительно уровня источника.
 
     Абсолютные просмотры нельзя сравнивать между каналами: у большого канала
@@ -1548,9 +1651,18 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
 
     all_posts.sort(key=lambda post: (post["relative"], post["views"]), reverse=True)
 
-    # Отсекаем то, что уже было в дайджесте или прислано пользователем.
+    # Отсекаем то, что уже было в прошлом дайджесте, и то, что прислал
+    # пользователь: повторять вчерашнюю сагу не нужно, даже если она снова
+    # набрала просмотры.
     filtered: list[dict] = []
     for post in all_posts:
+        reason = repeat_reason(post["text"], previous_news or [])
+        if reason:
+            LOG.info(
+                "Пропуск новости [@%s] (повтор прошлого кинодня: %s): %s",
+                post["channel"], reason, post["text"][:80],
+            )
+            continue
         reason = duplicate_reason(post["text"], list(exclude_news))
         if reason:
             LOG.info(
@@ -3093,19 +3205,126 @@ def send_to_telegram(cfg: Config, text: str, collage) -> None:
     LOG.info("Дайджест опубликован без разметки")
 
 
-def already_posted(cfg: Config, day: dt.date) -> bool:
+def load_state(cfg: Config) -> dict:
+    """Читает state.json; битый или отсутствующий файл — пустое состояние."""
     try:
         data = json.loads(cfg.state_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
-    return data.get("last_post_date") == day.isoformat()
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-def mark_posted(cfg: Config, day: dt.date) -> None:
+def already_posted(cfg: Config, day: dt.date) -> bool:
+    return load_state(cfg).get("last_post_date") == day.isoformat()
+
+
+def mark_posted(cfg: Config, day: dt.date, news=None) -> None:
+    state = load_state(cfg)
+    state["last_post_date"] = day.isoformat()
+    if news:
+        state["last_news"] = [str(item) for item in list(news)[:3]]
+        state["last_news_date"] = day.isoformat()
     cfg.state_file.write_text(
-        json.dumps({"last_post_date": day.isoformat()}, ensure_ascii=False),
+        json.dumps(state, ensure_ascii=False),
         encoding="utf-8",
     )
+
+
+def message_date_msk(raw: str) -> dt.date | None:
+    """Дата поста канала по московскому времени."""
+    try:
+        published = dt.datetime.fromisoformat((raw or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=dt.timezone.utc)
+    return published.astimezone(MSK).date()
+
+
+def parse_digest_news(raw_html: str) -> list[str]:
+    """Достаёт пункты блока «Новостной дайджест» из HTML опубликованного поста."""
+    text = re.sub(r"<br\s*/?>", "\n", raw_html, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+
+    header = re.search(r"Новостной дайджест[^\n]*", text, re.IGNORECASE)
+    if not header:
+        return []
+    tail = text[header.end() :]
+    end = re.search(
+        r"(?:Именинники дня|Премьеры дня|Киновестник)", tail, re.IGNORECASE
+    )
+    if end:
+        tail = tail[: end.start()]
+
+    news: list[str] = []
+    for line in tail.splitlines():
+        line = re.sub(r"\s+", " ", line).strip().lstrip("•●∙-–— ").strip()
+        if len(line) < 20:
+            continue
+        news.append(line)
+        if len(news) >= 3:
+            break
+    return news
+
+
+def fetch_previous_digest_news(cfg: Config, day: dt.date) -> list[str]:
+    """Восстанавливает новости прошлого кинодня из последнего поста канала.
+
+    Нужен только при переходе со старого state.json, где новостей ещё нет.
+    Сегодняшний пост пропускаем: он не «прошлый кинодень».
+    """
+    try:
+        response = SESSION.get(DEFAULT_DIGEST_URL, timeout=10)
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning(
+            "Прошлый дайджест: не удалось прочитать %s: %s",
+            DEFAULT_DIGEST_URL,
+            describe_error(exc),
+        )
+        return []
+
+    blocks = response.text.split("tgme_widget_message_wrap")[1:]
+    for block in reversed(blocks):
+        raw_time = re.search(r'<time datetime="([^"]+)"', block)
+        if raw_time and message_date_msk(raw_time.group(1)) == day:
+            continue
+        if "новостной дайджест" not in block.lower():
+            continue
+        text_match = re.search(
+            r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
+            block,
+            re.DOTALL,
+        )
+        if not text_match:
+            continue
+        news = parse_digest_news(text_match.group(1))
+        if news:
+            LOG.info(
+                "Прошлый кинодень взят из канала: %s",
+                "; ".join(item[:70] for item in news),
+            )
+            return news
+
+    LOG.warning("Прошлый дайджест в канале не найден, повторы не проверяем")
+    return []
+
+
+def load_previous_news(cfg: Config, day: dt.date) -> list[str]:
+    """Новости прошлого кинодня: из state.json, а при его отсутствии — из канала."""
+    state = load_state(cfg)
+    news = state.get("last_news")
+    if isinstance(news, list):
+        clean = [str(item).strip() for item in news if str(item).strip()][:3]
+        if clean:
+            LOG.info(
+                "Прошлый кинодень из state.json (%s): %s",
+                state.get("last_news_date") or "дата неизвестна",
+                "; ".join(item[:70] for item in clean),
+            )
+            return clean
+    return fetch_previous_digest_news(cfg, day)
 
 
 # ---------------------------------------------------------------------------
@@ -3140,11 +3359,15 @@ def main(argv=None) -> int:
         return 0
 
     LOG.info("Собираем дайджест за %s", today)
+    previous_news = load_previous_news(cfg, today)
+    if not previous_news:
+        LOG.info("Новостей прошлого кинодня нет — проверять повторы не с чем")
     LOG.info(
         "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала "
         "(RSS — фиксированный %s), одна история из нескольких источников — один пункт, "
-        "вес = рейтинг × тема (мажор 1.6, трейлер/кастинг 0.65) × подтверждение источников, "
-        "не больше одной новости на франшизу; "
+        "вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 с известным режиссёром, "
+        "кастинг/ремейк/интервью 0.65) × подтверждение источников, "
+        "не больше одной новости на франшизу, повторы прошлого кинодня исключаются; "
         "каналы: %s; RSS: %s",
         cfg.news_max_age_hours,
         cfg.min_news_views or "без ограничения",
@@ -3186,7 +3409,12 @@ def main(argv=None) -> int:
     final_news = list(user_news[:3])
     if len(final_news) < 3:
         want = 3 - len(final_news)
-        for post in get_top_channel_news(cfg, exclude_news=final_news, limit=want):
+        for post in get_top_channel_news(
+            cfg,
+            exclude_news=final_news,
+            previous_news=previous_news,
+            limit=want,
+        ):
             if not is_duplicate(post, final_news):
                 final_news.append(post)
             if len(final_news) >= 3:
@@ -3214,7 +3442,7 @@ def main(argv=None) -> int:
 
     send_to_telegram(cfg, text, collage)
     ack_updates(cfg, next_offset)
-    mark_posted(cfg, today)
+    mark_posted(cfg, today, final_news)
 
     LOG.info("Готово")
     return 0
