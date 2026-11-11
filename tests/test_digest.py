@@ -210,6 +210,62 @@ class PreviousDigestTest(unittest.TestCase):
             self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), ["из state"])
 
 
+class ForecastAndMergeTest(unittest.TestCase):
+    """Снимок 12.11: прогноз — не провал, подпись канала не склеивает истории."""
+
+    def test_forecast_is_minor(self):
+        text = "«Клэйфейс» все-таки не окупится в прокате, пишет Variety."
+        self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
+
+    def test_real_flop_stays_major(self):
+        text = "«Клэйфейс» провалился в прокате и не окупился, пишет Variety."
+        self.assertEqual(m.significance_factor(text), m.MAJOR_THEME)
+
+    def test_denial_is_neutral(self):
+        text = "Крис Кантвелл отрицает, что сериал «Фонари» был отменён."
+        self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+
+    def test_signature_stripped(self):
+        text = "Тизер финала «Эмили в Париже». 🗞 Подписаться на Новости (https://t.me/+UpSlRMbhCTBkODUy)"
+        self.assertEqual(m.strip_channel_signature(text), "Тизер финала «Эмили в Париже».")
+
+    def test_telegram_invite_is_not_story_key(self):
+        self.assertEqual(m.canonical_url("https://t.me/+UpSlRMbhCTBkODUy"), "")
+        self.assertEqual(m.canonical_url("https://t.me/kinopoisk_soon"), "")
+        self.assertEqual(m.canonical_url("https://t.me/kinopoisk_soon/123"), "t.me/kinopoisk_soon/123")
+
+    def post(self, text, channel, relative=1.0):
+        return {"text": text, "channel": channel, "relative": relative, "adjusted": relative, "views": 1000,
+                "age_hours": 5.0}
+
+    def test_unrelated_posts_with_same_invite_not_merged(self):
+        invite = " (https://t.me/+UpSlRMbhCTBkODUy)"
+        posts = [
+            self.post("Третий сезон сериала «Кольца власти» начал выходить." + invite, "kp"),
+            self.post("Сегодня 108-летие отмечает Бенджамин Баттон." + invite, "kp"),
+        ]
+        self.assertEqual(len(m.cluster_stories(posts)), 2)
+
+    def test_same_title_trailers_merged(self):
+        posts = [
+            self.post("Тизер (https://youtu.be/x) финала «Эмили в Париже». Шестой сезон стартует 24 декабря.",
+                      "kp", 1.1),
+            self.post("Тизер финального сезона сериала «Эмили в Париже».", "qw", 1.0),
+        ]
+        clusters = m.cluster_stories(posts)
+        self.assertEqual(len(clusters), 1)
+        self.assertAlmostEqual(clusters[0]["score"], 2.1)
+
+    def test_shared_story_does_not_use_channel_quota(self):
+        shared = cluster("Вышел тизер финала «Эмили в Париже».", 2.0, channel="a", sources=["a", "b"])
+        bank = cluster("«Как ограбить банк» получил 53% на Rotten Tomatoes.", 1.8, channel="a",
+                       sources=["a", "b"])
+        baron = cluster("Для «Оружейного барона 2» выпустили новый тизер.", 1.0, channel="a")
+        other = cluster("Сайт AMC рухнул из-за наплыва зрителей.", 0.9, channel="b")
+        picked = m.select_top_clusters([shared, bank, baron, other], 3)
+        self.assertIn(baron, picked)
+
+
 class AlreadyPostedTest(unittest.TestCase):
     """Защита от дубля: state.json, а если он потерялся — сам канал."""
 

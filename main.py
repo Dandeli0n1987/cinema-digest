@@ -303,7 +303,14 @@ GENERIC_NEWS_WORDS = frozenset(
 
 # Подпись канала в конце поста: попадает в данные для модели и оттуда
 # в готовый пост, поэтому вырезаем её ещё при разборе.
-CHANNEL_SIGNATURE_RE = re.compile(r"\s*📰\s*[^📰\n]{0,40}\s*$")
+CHANNEL_SIGNATURE_RE = re.compile(
+    r"\s*(?:"
+    r"📰\s*[^📰\n]{0,40}"
+    # Кинопоиск: «🗞 Подписаться на Новости (https://t.me/+…)».
+    r"|🗞\ufe0f?\s*[^🗞\n]{0,120}"
+    r"|Подписаться на [^\n]{0,60}\(https?://t\.me/[^)\s]+\)"
+    r")\s*$"
+)
 
 # Профессия именинника по подразделению TMDB. Актёров не подписываем:
 # в рубрике «Именинники дня» это и так понятно. Для остальных — обязательно,
@@ -822,6 +829,10 @@ def canonical_url(url: str) -> str:
         return ""
 
     path = parsed.path.rstrip("/")
+    # Ссылки на Telegram — обычно подпись канала («Подписаться», t.me/+…),
+    # общая для всех его постов. Историю опознаёт только ссылка на пост.
+    if host in {"t.me", "telegram.me"}:
+        return f"t.me{path}" if re.fullmatch(r"/[A-Za-z0-9_]+/\d+", path) else ""
     if host == "youtu.be":
         video = path.lstrip("/")
         return f"youtube:{video}" if video else host
@@ -901,6 +912,31 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
     return duplicate_reason(new_text, previous)
 
 
+def lead_titles(text: str) -> set[str]:
+    """Названия в «ёлочках» из первого предложения."""
+    titles = {quote_key(quote) for quote in QUOTE_RE.findall(lead_sentence(text))}
+    titles.discard("")
+    return titles
+
+
+def is_trailer_lead(text: str) -> bool:
+    lead = lead_sentence(text)
+    return any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER)
+
+
+def same_title_trailer(text_a: str, text_b: str) -> bool:
+    """Два трейлера одного тайтла — одна история.
+
+    «Тизер финального сезона „Эмили в Париже“» и «Тизер финала „Эмили
+    в Париже“. Шестой сезон…» почти не совпадают по словам, а имена
+    в названии со строчным «в» не ловятся как сущность. Ограничено
+    трейлерами: про один фильм в один день может быть и трейлер, и кастинг.
+    """
+    if not (is_trailer_lead(text_a) and is_trailer_lead(text_b)):
+        return False
+    return bool(lead_titles(text_a) & lead_titles(text_b))
+
+
 def cluster_stories(posts: list[dict]) -> list[dict]:
     """Склеивает пересказы одной новости в кластеры.
 
@@ -918,6 +954,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                 bool(urls & cluster["urls"])
                 or duplicate_reason(post["text"], [cluster["text"]]) is not None
                 or len(entities & cluster["entities"]) >= 2
+                or same_title_trailer(post["text"], cluster["text"])
             )
             if not same_story:
                 continue
@@ -1049,6 +1086,19 @@ SIGNIFICANCE_MINOR = tuple(
         r"\bпоздрав",
     )
 )
+# Прогноз вместо факта: «не окупится», «может провалиться», «по прогнозам».
+# Прошедшее время («не окупился», «провалился») остаётся мажором.
+FORECAST_RE = re.compile(
+    r"\bне окупится|\bне окупятся|\bможет\b|\bмогут\b|\bрискует|\bрискуют|"
+    r"\bпрогноз|\bожида\w+|\bвероятно|\bскорее всего|\bпо слухам|\bякобы|"
+    r"\bвозможно|\bгрозит|\bсуляще|\bпредсказ",
+    re.IGNORECASE,
+)
+# Опровержение: событие как раз не произошло.
+DENIAL_RE = re.compile(
+    r"\bотрица\w*|\bопроверг\w*|\bопровер\w*|\bне был\w* отмен|\bне отмен",
+    re.IGNORECASE,
+)
 STILL_RE = re.compile(r"\b(?:кадр|постер|фото)\w*", re.IGNORECASE)
 
 # Тема как множитель рейтинга: мажор выше трейлера, трейлер выше
@@ -1099,13 +1149,19 @@ FRANCHISE_PATTERNS = (
 
 
 def significance_factor(text: str) -> float:
-    """Вес темы: 1.6 за крупное событие, 1.4/1.6 за трейлер, 0.65 за остальное.
+    """Вес темы: 1.6 за крупное событие, 1.4/1.6 за трейлер, 0.5 за минор, 1.0 иначе.
 
     Тему определяет первое предложение: смерть или скандал в подробностях
-    не должны превращать кастинг в мажорную новость.
+    не должны превращать кастинг в мажорную новость. Прогноз крупного
+    события («не окупится») — это мнение, а не событие: минор.
+    Опровержение («отрицает, что сериал отменён») — нейтральная новость.
     """
     lead = lead_sentence(text)
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
+        if FORECAST_RE.search(lead):
+            return MINOR_THEME
+        if DENIAL_RE.search(lead):
+            return NEUTRAL_THEME
         return MAJOR_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
         return TRAILER_DIRECTOR_THEME if DIRECTOR_RE.search(lead) else TRAILER_THEME
@@ -1174,7 +1230,15 @@ def select_top_clusters(
         return len(selected) < min_count or cluster_weight(cluster) >= min_weight
 
     def try_add(cluster: dict, respect_channel: bool) -> bool:
-        if respect_channel and per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL:
+        # Лимит на канал нужен, чтобы большой канал не занял все слоты.
+        # История, которую подтвердили несколько источников, — не его
+        # «монополия», поэтому квоту канала она не тратит.
+        shared = len(cluster.get("sources", ())) > 1
+        if (
+            respect_channel
+            and not shared
+            and per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL
+        ):
             return False
         key = story_franchise(cluster["text"])
         if key and key in used_franchises:
@@ -1183,7 +1247,8 @@ def select_top_clusters(
             below.setdefault(id(cluster), cluster)
             return False
         selected.append(cluster)
-        per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
+        if len(cluster.get("sources", ())) <= 1:
+            per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
         if key:
             used_franchises.add(key)
         return True
