@@ -1,0 +1,414 @@
+"""Ранжирование: тема новости, кластеры историй, вес и отбор в пост."""
+
+from __future__ import annotations
+
+import re
+
+from .constants import (
+    LOG,
+    MAX_NEWS_PER_CHANNEL,
+    VIEWS_HALF_AGE_HOURS,
+    VIEWS_MIN_AGE_HOURS,
+)
+from .text import (
+    canonical_urls,
+    duplicate_reason,
+    lead_sentence,
+    lead_titles,
+    story_entities,
+)
+
+
+def age_adjusted_views(views: int, age_hours: float) -> float:
+    """Просмотры, пересчитанные на «итоговые»: пост моложе — значит, ещё наберёт.
+
+    Модель простая: к возрасту t пост набрал долю t / (t + 4 ч) своих
+    просмотров. Возраст меньше часа считаем за час.
+    """
+    age = max(VIEWS_MIN_AGE_HOURS, float(age_hours))
+    share = age / (age + VIEWS_HALF_AGE_HOURS)
+    return max(0, int(views)) / share
+
+
+def is_trailer_lead(text: str) -> bool:
+    lead = lead_sentence(text)
+    return any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER)
+
+
+def same_title_trailer(text_a: str, text_b: str) -> bool:
+    """Два трейлера одного тайтла — одна история.
+
+    «Тизер финального сезона „Эмили в Париже“» и «Тизер финала „Эмили
+    в Париже“. Шестой сезон…» почти не совпадают по словам, а имена
+    в названии со строчным «в» не ловятся как сущность. Ограничено
+    трейлерами: про один фильм в один день может быть и трейлер, и кастинг.
+    """
+    if not (is_trailer_lead(text_a) and is_trailer_lead(text_b)):
+        return False
+    return bool(lead_titles(text_a) & lead_titles(text_b))
+
+
+def cluster_stories(posts: list[dict]) -> list[dict]:
+    """Склеивает пересказы одной новости в кластеры.
+
+    Посты должны быть отсортированы по рейтингу: от этого зависит порядок
+    кластеров. Рейтинг кластера — сумма рейтингов разных источников, поэтому
+    новость, которую подхватили несколько каналов, поднимается выше. Внутри
+    кластера представителем становится самый «центральный» пересказ.
+    """
+    clusters: list[dict] = []
+    for post in posts:
+        urls = canonical_urls(post["text"])
+        entities = story_entities(post["text"])
+        for cluster in clusters:
+            same_story = (
+                bool(urls & cluster["urls"])
+                or duplicate_reason(post["text"], [cluster["text"]]) is not None
+                or len(entities & cluster["entities"]) >= 2
+                or same_title_trailer(post["text"], cluster["text"])
+            )
+            if not same_story:
+                continue
+            # Один и тот же канал мог написать о сюжете дважды — это не повод
+            # удваивать рейтинг, иначе поздравление с юбилеем обгонит новость.
+            if post["channel"] not in cluster["sources"]:
+                cluster["score"] += post["relative"]
+                cluster["sources"].append(post["channel"])
+            cluster["urls"] |= urls
+            cluster["entities"] |= entities
+            cluster["posts"].append(post)
+            break
+        else:
+            clusters.append(
+                {
+                    "text": post["text"],
+                    "channel": post["channel"],
+                    "sources": [post["channel"]],
+                    "urls": urls,
+                    "entities": entities,
+                    "posts": [post],
+                    "score": post["relative"],
+                    "age_hours": post["age_hours"],
+                }
+            )
+
+    # Представитель: сначала тип поста (трейлер > обычный пост > кадр/постер),
+    # затем «центральность» — больше имён, которые встречаются и в других
+    # постах кластера. Иначе сага про увольнение Ганна могла бы выйти строкой
+    # «Эллисон вёл переговоры», а кадр с длинной подписью — обойти трейлер.
+    for cluster in clusters:
+        frequency: dict[str, int] = {}
+        for post in cluster["posts"]:
+            for entity in story_entities(post["text"]):
+                frequency[entity] = frequency.get(entity, 0) + 1
+        best = max(
+            cluster["posts"],
+            key=lambda post: (
+                post_value(post)[0],
+                sum(frequency[entity] for entity in story_entities(post["text"])),
+                post["relative"],
+                len(post["text"]),
+            ),
+        )
+        cluster["text"] = best["text"]
+        cluster["channel"] = best["channel"]
+        cluster["age_hours"] = best["age_hours"]
+    return clusters
+
+
+# Насколько событие крупное. Мажор — увольнения, отмены, провалы, скандалы,
+# сделки; минор — трейлеры, кастинг, ремейки, интервью. Вес темы умножается
+# на популярность кластера, чтобы вирусный кастинг не обгонял смену
+# руководства студии.
+SIGNIFICANCE_MAJOR = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bувол",
+        r"\bубрал\w* из руководств",
+        r"\bсмен\w* руководств",
+        r"\bпокин\w* (?:пост|студи)",
+        r"\bназначен\w* (?:глав|руковод)",
+        r"\bотмен",
+        r"\bзакрыт",
+        r"\bне продл",
+        r"\bпрекрат",
+        r"\bзамороз",
+        r"\bпровал",
+        r"\bне окуп",
+        r"\bубыт",
+        r"\bсуд\b",
+        r"\bиск\b",
+        r"\bскандал",
+        r"\bарест",
+        r"\bпогиб",
+        r"\bумер",
+        r"\bскончал",
+        r"\bкупил",
+        r"\bприобр",
+        r"\bпродал",
+        r"\bслияни",
+    )
+)
+
+
+# Трейлер — не просто «ещё одна новость»: его смотрят, и он приводит
+# зрителей в кино. Поэтому он выше кастинга и интервью, но ниже отмен и
+# увольнений. Если в тексте назван известный режиссёр, вес ещё выше.
+SIGNIFICANCE_TRAILER = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bтрейлер",
+        r"\bтизер",
+    )
+)
+
+
+DIRECTOR_RE = re.compile(
+    r"Нолан|Спилберг|Тарантино|Скорсезе|Вильнёв|Вильнев|Бойл|Финчер|"
+    r"Кэмерон|Гервиг|Лантимос|Аронофски|Коппола|Джармуш|Дель Торо|"
+    r"Пак Чхан|Эдгар Райт|Мэттью Вон|Гай Ричи|Уэс Андерсон|Пол Томас|"
+    r"Снайдер|Малик|Иньярриту|Миядзаки|Звягинцев|Балагов|Серебренников|"
+    r"Бекмамбетов|Бондарчук",
+    re.IGNORECASE,
+)
+
+
+SIGNIFICANCE_MINOR = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bпостер",
+        r"\bкадр",
+        r"\bфото",
+        # «Снимки», но не «снимет»/«снимут»: «Нолан снимет фильм» — не минор.
+        r"\bсним(?:ок|ки|ков|ках|ками)\b",
+        r"\bсыгра\w*",
+        r"\bисполнит роль",
+        r"\bкастинг",
+        r"\bприсоединил",
+        r"\bремейк",
+        r"\bпереснимут",
+        r"\bинтервью",
+        r"\bпризнался",
+        r"\bрассказал",
+        r"\bпорассуждал",
+        r"\bмнение",
+        r"\bвряд ли",
+        r"\bне смотрел",
+        r"\bне планирует",
+        r"\bне хочет",
+        r"\bне собирается",
+        r"\bна премьере\b",
+        r"\bюбилей",
+        r"\bдень рождения",
+        r"\bпоздрав",
+    )
+)
+
+
+# Прогноз вместо факта: «не окупится», «может провалиться», «по прогнозам».
+# Прошедшее время («не окупился», «провалился») остаётся мажором.
+FORECAST_RE = re.compile(
+    r"\bне окупится|\bне окупятся|\bможет\b|\bмогут\b|\bрискует|\bрискуют|"
+    r"\bпрогноз|\bожида\w+|\bвероятно|\bскорее всего|\bпо слухам|\bякобы|"
+    r"\bвозможно|\bгрозит|\bсуляще|\bпредсказ",
+    re.IGNORECASE,
+)
+
+
+# Опровержение: событие как раз не произошло.
+DENIAL_RE = re.compile(
+    r"\bотрица\w*|\bопроверг\w*|\bопровер\w*|\bне был\w* отмен|\bне отмен",
+    re.IGNORECASE,
+)
+
+
+STILL_RE = re.compile(r"\b(?:кадр|постер|фото)\w*", re.IGNORECASE)
+
+
+# Тема как множитель рейтинга: мажор выше трейлера, трейлер выше
+# нейтрального, минор (кастинг, интервью, кадры) — заметно ниже. Жёсткого
+# «класса минор» больше нет: кастинг, который подхватили все каналы, может
+# обойти вялую нейтральную новость, но обычный вирусный кастинг (рейтинг 3.0
+# × 0.5 = 1.5) проигрывает рядовому трейлеру (1.1 × 1.4 = 1.54).
+MAJOR_THEME = 1.6
+
+
+TRAILER_THEME = 1.4
+
+
+TRAILER_DIRECTOR_THEME = 1.6
+
+
+NEUTRAL_THEME = 1.0
+
+
+MINOR_THEME = 0.5
+
+
+# Одна подборка не должна состоять из двух новостей об одной вселенной.
+FRANCHISE_PATTERNS = (
+    (
+        "DC",
+        re.compile(
+            r"\bDC\b|DC Studios|Ганн(?:а|ом|у|е)?\b|Сафран\w*|Супермен|Бэтмен|"
+            r"Фонар\w*|Глинолик\w*|Аквамен|Чудо-женщин\w*|\bФлэш\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Marvel",
+        re.compile(
+            r"Marvel|Марвел|\bMCU\b|Мстител\w*|Человек-паук|Дэдпул|"
+            r"\bТор\b|Локи",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Звёздные войны",
+        re.compile(
+            r"Звёздн\w* войн|Star Wars|далекую-далекую|Мандалор",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Гарри Поттер",
+        re.compile(r"Гарри Поттер|Хогвартс|\bПоттер\b", re.IGNORECASE),
+    ),
+    ("Дюна", re.compile(r"\bДюн[аеуы]\b", re.IGNORECASE)),
+    ("Аватар", re.compile(r"\bАватар\b", re.IGNORECASE)),
+    ("Форсаж", re.compile(r"Форсаж|Fast & Furious", re.IGNORECASE)),
+    ("Голодные игры", re.compile(r"Голодн\w* игр", re.IGNORECASE)),
+)
+
+
+def significance_factor(text: str) -> float:
+    """Вес темы: 1.6 за крупное событие, 1.4/1.6 за трейлер, 0.5 за минор, 1.0 иначе.
+
+    Тему определяет первое предложение: смерть или скандал в подробностях
+    не должны превращать кастинг в мажорную новость. Прогноз крупного
+    события («не окупится») — это мнение, а не событие: минор.
+    Опровержение («отрицает, что сериал отменён») — нейтральная новость.
+    """
+    lead = lead_sentence(text)
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
+        if FORECAST_RE.search(lead):
+            return MINOR_THEME
+        if DENIAL_RE.search(lead):
+            return NEUTRAL_THEME
+        return MAJOR_THEME
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
+        return TRAILER_DIRECTOR_THEME if DIRECTOR_RE.search(lead) else TRAILER_THEME
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
+        return MINOR_THEME
+    return NEUTRAL_THEME
+
+
+def post_value(post: dict) -> tuple[int, int, int]:
+    """Чем полезнее пост при выборе между дублями.
+
+    Трейлер информативнее кадра или постера, а при равной теме решают
+    просмотры и объём текста.
+    """
+    text = post["text"]
+    lead = lead_sentence(text)
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
+        kind = 2
+    elif STILL_RE.search(lead):
+        kind = 0
+    else:
+        kind = 1
+    return kind, post["views"], len(text)
+
+
+def story_franchise(text: str) -> str | None:
+    """Вселенная новости, чтобы не ставить DC дважды в одну подборку."""
+    for name, pattern in FRANCHISE_PATTERNS:
+        if pattern.search(text):
+            return name
+    return None
+
+
+def cluster_weight(cluster: dict) -> float:
+    """Вес кластера: рейтинг × значимость темы.
+
+    Рейтинг кластера — уже сумма рейтингов разных источников, поэтому
+    отдельный множитель «за подтверждение» больше не нужен: раньше история
+    из двух каналов получала бонус дважды.
+    """
+    theme = cluster.get("theme")
+    if theme is None:
+        theme = significance_factor(cluster["text"])
+    return cluster["score"] * theme
+
+
+def select_top_clusters(
+    clusters: list[dict],
+    limit: int,
+    min_weight: float = 0.0,
+    min_count: int = 0,
+) -> list[dict]:
+    """Берёт самые значимые истории с лимитами на канал и франшизу.
+
+    Первые `min_count` историй берутся при любом весе, остальные — только
+    с весом не ниже `min_weight`: слабая новость «для количества» хуже,
+    чем на пункт короче пост.
+    """
+    clusters = sorted(clusters, key=cluster_weight, reverse=True)
+    selected: list[dict] = []
+    per_channel: dict[str, int] = {}
+    used_franchises: set[str] = set()
+    below: dict[int, dict] = {}
+
+    def good_enough(cluster: dict) -> bool:
+        return len(selected) < min_count or cluster_weight(cluster) >= min_weight
+
+    def try_add(cluster: dict, respect_channel: bool) -> bool:
+        # Лимит на канал нужен, чтобы большой канал не занял все слоты.
+        # История, которую подтвердили несколько источников, — не его
+        # «монополия», поэтому квоту канала она не тратит.
+        shared = len(cluster.get("sources", ())) > 1
+        if (
+            respect_channel
+            and not shared
+            and per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL
+        ):
+            return False
+        key = story_franchise(cluster["text"])
+        if key and key in used_franchises:
+            return False
+        if not good_enough(cluster):
+            below.setdefault(id(cluster), cluster)
+            return False
+        selected.append(cluster)
+        if len(cluster.get("sources", ())) <= 1:
+            per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
+        if key:
+            used_franchises.add(key)
+        return True
+
+    for cluster in clusters:
+        if len(selected) >= limit:
+            return selected
+        try_add(cluster, respect_channel=True)
+
+    # Слотов не хватило — ослабляем лимит на канал, но не на франшизу:
+    # две новости об одной вселенной в подборке выглядят как повтор.
+    chosen = {id(cluster) for cluster in selected}
+    for cluster in clusters:
+        if len(selected) >= limit:
+            break
+        if id(cluster) in chosen:
+            continue
+        if try_add(cluster, respect_channel=False):
+            chosen.add(id(cluster))
+
+    rejected = [cluster for key, cluster in below.items() if key not in chosen]
+    if len(selected) < limit and rejected:
+        LOG.info(
+            "Порог качества %.2f: не взято %s новост(ей), лучшая из них — вес %.2f: %s",
+            min_weight,
+            len(rejected),
+            cluster_weight(rejected[0]),
+            rejected[0]["text"][:90],
+        )
+    return selected

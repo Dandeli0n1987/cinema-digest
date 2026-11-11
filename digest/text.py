@@ -1,0 +1,322 @@
+"""Работа с текстом новостей: предложения, слова, ссылки, имена, дубли и повторы."""
+
+from __future__ import annotations
+
+import html
+import re
+import urllib.parse
+
+
+STOP_WORDS = frozenset(
+    """
+    который которые которая которого которых этого этот эта эти того также
+    сообщает сообщил сообщили стало известно фильм фильма фильме фильмы
+    картины картине картину кино актер актер актера актриса актрисы
+    года году году будет будут могут может своих своей своего после перед
+    через чтобы когда очень самый более менее сейчас уже еще ещё
+    весь все всё она они оно его ее её их мы вы ты мне нас вас
+    но или при над под без про чем кто где там тут тогда если есть
+    был была были быть этом этом эта эту этих этим
+    that this with from will have been they their which about into
+    more also film movie actor actress director says said
+    """.split()
+)
+
+
+TOKEN_RE = re.compile(r"[а-яёa-z0-9]{4,}")
+
+
+QUOTE_RE = re.compile(r"«([^»]{2,})»")
+
+
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+# Слова, которые встречаются в любом киношном посте и ничего не говорят
+# о сюжете: «финальный трейлер» и подпись канала не должны склеивать
+# две разные новости в одну.
+GENERIC_NEWS_WORDS = frozenset(
+    """
+    трейлер тизер ролик постер кадры премьера премьеру премьеры премьере
+    сериал сериала сериале сериалы выйдет выходит вышли вышел вышла
+    покажет покажут показал показала показали официально эксклюзив
+    новый новая новое новые первый первая первое первые финальный финальная
+    главный главная главное главные история герой герои героя мир мира
+    гиковский вестник киновестник новости
+    """.split()
+)
+
+
+# Подпись канала в конце поста: попадает в данные для модели и оттуда
+# в готовый пост, поэтому вырезаем её ещё при разборе.
+CHANNEL_SIGNATURE_RE = re.compile(
+    r"\s*(?:"
+    r"📰\s*[^📰\n]{0,40}"
+    # Кинопоиск: «🗞 Подписаться на Новости (https://t.me/+…)».
+    r"|🗞\ufe0f?\s*[^🗞\n]{0,120}"
+    r"|Подписаться на [^\n]{0,60}\(https?://t\.me/[^)\s]+\)"
+    r")\s*$"
+)
+
+
+def strip_tags(value: str) -> str:
+    value = re.sub(r"<br\s*/?>", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"<[^>]+>", "", value)
+    return re.sub(r"\s+", " ", html.unescape(value)).strip()
+
+
+def clean_words(text: str) -> set[str]:
+    text = URL_RE.sub(" ", text)
+    return {
+        word
+        for word in TOKEN_RE.findall(text.lower())
+        if word not in STOP_WORDS
+    }
+
+
+# Грубое усечение русских окончаний: «бегущего» и «бегущий» должны совпасть.
+# Полноценный стеммер здесь не нужен, а лишняя зависимость — тем более.
+WORD_ENDINGS = tuple(
+    sorted(
+        """
+        иями ями ами ыми ими его ого ому ему ешь ете ишь ите ать ять ить еть
+        ует уют ают яют ает яет ов ев ий ый ой ей ая яя ое ее ые ие ую юю
+        ом ем ам ям ах ях ы и а я о е у ю ь
+        """.split(),
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def stem_token(word: str) -> str:
+    """Отрезает окончание, но не короче четырёх букв: «дюны» и «Дюна» — одно."""
+    for ending in WORD_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 4:
+            return word[: -len(ending)]
+    return word
+
+
+def quote_key(title: str) -> str:
+    """Название в кавычках без падежных окончаний: «Бегущего по лезвию» = «Бегущий по лезвию»."""
+    stems = [stem_token(word) for word in TOKEN_RE.findall(title.lower())]
+    return " ".join(stems)
+
+
+def strip_channel_signature(text: str) -> str:
+    return CHANNEL_SIGNATURE_RE.sub("", text).strip()
+
+
+# Точка после этих слов — сокращение, а не конец предложения:
+# «Warner Bros. Discovery уволила…» — одно предложение.
+ABBREVIATIONS = frozenset(
+    """
+    bros inc co corp ltd jr sr mr mrs ms dr st vs vol no feat ft prod
+    им ул г гг т тт д др пр см ср млн млрд тыс руб долл дж
+    """.split()
+)
+
+
+SENTENCE_END_RE = re.compile(r"[.!?…]+(?=[\s\"'»)]*(?:\s|$))")
+
+
+def sentence_ends(text: str):
+    """Позиции концов предложений (индекс сразу после знака препинания).
+
+    Точка не считается концом, если перед ней сокращение или инициал,
+    либо если дальше идёт строчная буква: «Warner Bros. уволила».
+    """
+    for match in SENTENCE_END_RE.finditer(text):
+        end = match.end()
+        rest = text[end:].lstrip(" \t\"'»)")
+        # «Мама!» снял Аронофски — после знака строчная, предложение не кончилось.
+        if rest[:1].islower():
+            continue
+        if match.group(0) == ".":
+            word = re.search(r"([^\W\d_]+)\.$", text[: match.end()])
+            if word:
+                token = word.group(1)
+                if token.lower() in ABBREVIATIONS or len(token) == 1:
+                    continue
+        yield end
+
+
+def lead_sentence(text: str) -> str:
+    """Первое предложение без ссылок: главный факт новости."""
+    text = URL_RE.sub(" ", text)
+    end = next(sentence_ends(text), None)
+    return text[:end] if end else text
+
+
+def lead_words(text: str, limit: int = 14) -> set[str]:
+    """Значимые слова первого предложения: по ним видно, об одном ли событии речь."""
+    head = lead_sentence(text)
+    words = [
+        stem_token(word)
+        for word in TOKEN_RE.findall(head.lower())
+        if word not in STOP_WORDS and word not in GENERIC_NEWS_WORDS
+    ]
+    return set(words[:limit])
+
+
+def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str | None:
+    """Возвращает описание похожести или None."""
+    words_a = clean_words(text)
+    if not words_a:
+        return None
+
+    quotes_a = {quote_key(quote) for quote in QUOTE_RE.findall(text)}
+    quotes_a.discard("")
+    lead_a = lead_words(text)
+
+    for existing in existing_texts:
+        words_b = clean_words(existing)
+        if not words_b:
+            continue
+
+        intersection = words_a & words_b
+        if len(intersection) < 2:
+            continue
+
+        jaccard = len(intersection) / len(words_a | words_b)
+        # Общие «трейлер/сериал/подпись канала» сами по себе не делают
+        # новости одинаковыми: нужен хотя бы один значимый общий смысл.
+        significant = (words_a - GENERIC_NEWS_WORDS) & (words_b - GENERIC_NEWS_WORDS)
+        if jaccard >= threshold and (len(significant) >= 2 or jaccard >= 0.8):
+            return f"Жаккар {jaccard:.2f} с «{existing[:60]}»"
+
+        quotes_b = {quote_key(quote) for quote in QUOTE_RE.findall(existing)}
+        quotes_b.discard("")
+        if quotes_a & quotes_b and jaccard >= 0.25:
+            return f"общий тайтл + Жаккар {jaccard:.2f} с «{existing[:60]}»"
+
+        # Одна и та же новость, пересказанная разными словами: в первых
+        # предложениях совпадает заметная часть значимых слов.
+        lead_b = lead_words(existing)
+        shared_lead = lead_a & lead_b
+        smallest = min(len(lead_a), len(lead_b))
+        if len(shared_lead) >= 3 and smallest and len(shared_lead) / smallest >= 0.25:
+            common = ", ".join(sorted(shared_lead)[:3])
+            return f"общий сюжет ({common}) с «{existing[:60]}»"
+
+    return None
+
+
+def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
+    """Похожесть по Жаккару + совпадение названий в «кавычках»."""
+    return duplicate_reason(text, existing_texts, threshold) is not None
+
+
+def canonical_url(url: str) -> str:
+    """Оставляет от ссылки только то, что опознаёт статью.
+
+    Убирает протокол, www, utm-метки и хвостовую пунктуацию. Для YouTube
+    сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
+    """
+    url = (url or "").strip().strip(".,;:!?)]}\"'»")
+    if not url:
+        return ""
+    parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return ""
+
+    path = parsed.path.rstrip("/")
+    # Ссылки на Telegram — обычно подпись канала («Подписаться», t.me/+…),
+    # общая для всех его постов. Историю опознаёт только ссылка на пост.
+    if host in {"t.me", "telegram.me"}:
+        return f"t.me{path}" if re.fullmatch(r"/[A-Za-z0-9_]+/\d+", path) else ""
+    if host == "youtu.be":
+        video = path.lstrip("/")
+        return f"youtube:{video}" if video else host
+    if host.endswith("youtube.com"):
+        video = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+        return f"youtube:{video}" if video else f"{host}{path}"
+    return f"{host}{path}"
+
+
+def canonical_urls(text: str) -> set[str]:
+    return {
+        key
+        for key in (canonical_url(url) for url in URL_RE.findall(text))
+        if key
+    }
+
+
+# Имена, студии и издания: «Джеймс Ганн», «DC Studios», «The Wrap».
+# Нужны, чтобы склеивать одну историю, даже когда её пересказывают разными словами.
+ENTITY_RE = re.compile(
+    r"\b([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\-]+(?:\s+[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\-]+)+)\b"
+)
+
+
+ENTITY_STOP_PREFIXES = frozenset(
+    {
+        "издание", "новый", "новая", "новые", "согласно", "подробнее", "компания",
+        "студия", "сериал", "фильм", "премьера", "первые", "главные", "новости",
+        "тяжело", "занятой", "приехали", "сейчас", "источник",
+    }
+)
+
+
+def story_entities(text: str) -> set[str]:
+    """Возвращает имена, названия и студии в тексте — без падежных окончаний."""
+    entities: set[str] = set()
+    for match in ENTITY_RE.finditer(URL_RE.sub(" ", text)):
+        words = match.group(1).split()
+        if words[0].lower() in ENTITY_STOP_PREFIXES:
+            continue
+        entities.add(" ".join(stem_token(word.lower()) for word in words))
+    return entities
+
+
+def repeat_reason(new_text: str, previous_news) -> str | None:
+    """Почему новость повторяет прошлый кинодень.
+
+    Сначала проверяем ссылки: один и тот же материал не должен выйти дважды.
+    Затем — имена и названия: вчерашняя сага про DC остаётся той же сагой,
+    даже если сегодня пересказана другими словами. И только потом — общий
+    текст пересказа.
+    """
+    previous = [text for text in previous_news if text]
+    if not previous:
+        return None
+
+    urls = canonical_urls(new_text)
+    for text in previous:
+        shared_urls = urls & canonical_urls(text)
+        if shared_urls:
+            return f"та же ссылка: {sorted(shared_urls)[0]}"
+
+    entities = story_entities(new_text)
+    for text in previous:
+        shared_entities = entities & story_entities(text)
+        if len(shared_entities) >= 2:
+            common = ", ".join(sorted(shared_entities)[:3])
+            return f"общие имена: {common}"
+        # Вчера писали про того же человека, и сегодня совпадает не только
+        # имя, но и суть истории («уволили» → «причины увольнения»).
+        if len(shared_entities) == 1:
+            shared_words = (
+                (clean_words(new_text) - GENERIC_NEWS_WORDS)
+                & (clean_words(text) - GENERIC_NEWS_WORDS)
+            )
+            if len(shared_words) >= 4:
+                return f"имя и общий сюжет: {next(iter(shared_entities))}"
+
+    return duplicate_reason(new_text, previous)
+
+
+def lead_titles(text: str) -> set[str]:
+    """Названия в «ёлочках» из первого предложения."""
+    titles = {quote_key(quote) for quote in QUOTE_RE.findall(lead_sentence(text))}
+    titles.discard("")
+    return titles
+
+
+def visible_length(text: str) -> int:
+    """Telegram считает UTF-16 code units, поэтому emoji весит 2."""
+    visible = re.sub(r"<[^>]+>", "", text)
+    return len(visible.encode("utf-16-le")) // 2

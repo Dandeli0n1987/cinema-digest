@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import regression_case as rc  # noqa: E402
 
 m = rc.m
+from digest.config import _parse_channel_urls as parse_channel_urls, _parse_rss_urls as parse_rss_urls  # noqa: E402
 
 
 def load_dotenv_if_any() -> None:
@@ -51,8 +52,8 @@ def safe_name(url: str) -> str:
 def capture(args) -> Path:
     load_dotenv_if_any()
     channels = [m.normalize_channel_url(u) for u in args.channels] if args.channels \
-        else list(m._parse_channel_urls())
-    rss = list(args.rss) if args.rss else list(m._parse_rss_urls())
+        else list(parse_channel_urls())
+    rss = list(args.rss) if args.rss else list(parse_rss_urls())
     digest_url = args.digest or os.getenv("DIGEST_CHANNEL_URL", "").strip() or m.DEFAULT_DIGEST_URL
 
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)

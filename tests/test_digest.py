@@ -15,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as m  # noqa: E402
+from digest import compose as compose_mod, state as state_mod  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 11, 10, 0, tzinfo=m.MSK)
 
@@ -198,7 +199,7 @@ class PreviousDigestTest(unittest.TestCase):
         response = mock.Mock(text=self.PAGE)
         response.raise_for_status = mock.Mock()
         with mock.patch.object(m.SESSION, "get", return_value=response), \
-                mock.patch.object(m, "load_state", return_value={"last_news": ["из state"]}):
+                mock.patch.object(state_mod, "load_state", return_value={"last_news": ["из state"]}):
             news = m.load_previous_news(make_cfg(), NOW.date())
         self.assertEqual(news[0], "Новость, которую поправили руками в канале.")
         self.assertIn("(https://youtu.be/abc)", news[1])
@@ -206,7 +207,7 @@ class PreviousDigestTest(unittest.TestCase):
 
     def test_state_is_fallback(self):
         with mock.patch.object(m.SESSION, "get", side_effect=OSError("offline")), \
-                mock.patch.object(m, "load_state", return_value={"last_news": ["из state"]}):
+                mock.patch.object(state_mod, "load_state", return_value={"last_news": ["из state"]}):
             self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), ["из state"])
 
 
@@ -275,22 +276,22 @@ class AlreadyPostedTest(unittest.TestCase):
         return response
 
     def test_state_is_enough(self):
-        with mock.patch.object(m, "load_state", return_value={"last_post_date": "2026-11-11"}), \
+        with mock.patch.object(state_mod, "load_state", return_value={"last_post_date": "2026-11-11"}), \
                 mock.patch.object(m.SESSION, "get", side_effect=AssertionError("сеть не нужна")):
             self.assertTrue(m.already_posted(make_cfg(), NOW.date()))
 
     def test_channel_when_state_lost(self):
-        with mock.patch.object(m, "load_state", return_value={}), \
+        with mock.patch.object(state_mod, "load_state", return_value={}), \
                 mock.patch.object(m.SESSION, "get", return_value=self.page_response()):
             self.assertTrue(m.already_posted(make_cfg(), NOW.date()))
 
     def test_yesterday_post_is_not_today(self):
-        with mock.patch.object(m, "load_state", return_value={}), \
+        with mock.patch.object(state_mod, "load_state", return_value={}), \
                 mock.patch.object(m.SESSION, "get", return_value=self.page_response()):
             self.assertFalse(m.already_posted(make_cfg(), dt.date(2026, 11, 12)))
 
     def test_channel_offline_means_post(self):
-        with mock.patch.object(m, "load_state", return_value={}), \
+        with mock.patch.object(state_mod, "load_state", return_value={}), \
                 mock.patch.object(m.SESSION, "get", side_effect=OSError("offline")):
             self.assertFalse(m.already_posted(make_cfg(), NOW.date()))
 
@@ -346,7 +347,7 @@ class GenerationTest(unittest.TestCase):
 
     def test_fallback_when_models_fail(self):
         cfg = make_cfg()
-        with mock.patch.object(m, "call_gemini", return_value=None):
+        with mock.patch.object(compose_mod, "call_gemini", return_value=None):
             post = m.generate_digest_text(cfg, NOW, self.PEOPLE, self.SOURCES, [])
         self.assertIn("— Новостной дайджест:", post)
         self.assertIn("Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов.", post)
@@ -357,7 +358,7 @@ class GenerationTest(unittest.TestCase):
             "1. Warner Bros. отменила сиквел «Бэтмена».",
             "1. Warner Bros. отменила сиквел «Бэтмена».\n2. Вышел трейлер «Одиссеи» Кристофера Нолана.",
         ])
-        with mock.patch.object(m, "call_gemini", side_effect=lambda cfg, prompt: next(answers)):
+        with mock.patch.object(compose_mod, "call_gemini", side_effect=lambda cfg, prompt: next(answers)):
             post = m.generate_digest_text(make_cfg(), NOW, self.PEOPLE, self.SOURCES, [])
         self.assertIn("• <b>Вышел трейлер «Одиссеи» Кристофера Нолана.</b>", post)
 

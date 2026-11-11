@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import main as m  # noqa: E402
+from digest import compose as compose_mod, state as state_mod  # noqa: E402
 
 REGRESSION_DIR = ROOT / "tests" / "regression"
 
@@ -105,7 +106,7 @@ def run_case(case_dir: Path) -> list[str]:
     day = now_utc.astimezone(m.MSK).date()
 
     with mock.patch.object(m.SESSION, "get", side_effect=fake_session_get(case_dir, meta)), \
-            mock.patch.object(m, "load_state", return_value={}):
+            mock.patch.object(state_mod, "load_state", return_value={}):
         previous_news = m.load_previous_news(cfg, day)
         return m.get_top_channel_news(
             cfg,
