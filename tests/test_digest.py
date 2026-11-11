@@ -210,6 +210,35 @@ class PreviousDigestTest(unittest.TestCase):
             self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), ["из state"])
 
 
+class AlreadyPostedTest(unittest.TestCase):
+    """Защита от дубля: state.json, а если он потерялся — сам канал."""
+
+    def page_response(self):
+        response = mock.Mock(text=PreviousDigestTest.PAGE)
+        response.raise_for_status = mock.Mock()
+        return response
+
+    def test_state_is_enough(self):
+        with mock.patch.object(m, "load_state", return_value={"last_post_date": "2026-11-11"}), \
+                mock.patch.object(m.SESSION, "get", side_effect=AssertionError("сеть не нужна")):
+            self.assertTrue(m.already_posted(make_cfg(), NOW.date()))
+
+    def test_channel_when_state_lost(self):
+        with mock.patch.object(m, "load_state", return_value={}), \
+                mock.patch.object(m.SESSION, "get", return_value=self.page_response()):
+            self.assertTrue(m.already_posted(make_cfg(), NOW.date()))
+
+    def test_yesterday_post_is_not_today(self):
+        with mock.patch.object(m, "load_state", return_value={}), \
+                mock.patch.object(m.SESSION, "get", return_value=self.page_response()):
+            self.assertFalse(m.already_posted(make_cfg(), dt.date(2026, 11, 12)))
+
+    def test_channel_offline_means_post(self):
+        with mock.patch.object(m, "load_state", return_value={}), \
+                mock.patch.object(m.SESSION, "get", side_effect=OSError("offline")):
+            self.assertFalse(m.already_posted(make_cfg(), NOW.date()))
+
+
 class GenerationTest(unittest.TestCase):
     """Пункты 20–21: модель пишет только новости, проверяется каждая строка."""
 

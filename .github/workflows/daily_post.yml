@@ -18,8 +18,9 @@ on:
         type: boolean
         default: false
 
+# write — чтобы сохранять state.json в ветку state.
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: cinema-digest
@@ -95,7 +96,10 @@ jobs:
           HEALTHCHECK_URL: ''
         run: python -m unittest discover -s tests -v
 
-      - name: Восстановление состояния
+      # Состояние хранится в отдельной ветке state: кэш Actions может
+      # исчезнуть, а ветка — нет. Кэш оставлен как резерв: из него
+      # state.json берётся, только если ветки ещё нет (первый запуск).
+      - name: Восстановление состояния (резерв из кэша)
         uses: actions/cache@v4
         with:
           path: state.json
@@ -103,8 +107,50 @@ jobs:
           restore-keys: |
             digest-state-
 
+      - name: Восстановление состояния из ветки state
+        run: |
+          if git fetch --depth=1 origin state 2>/dev/null \
+              && git show FETCH_HEAD:state.json > "$RUNNER_TEMP/state.json"; then
+            mv "$RUNNER_TEMP/state.json" state.json
+            echo "state.json взят из ветки state: $(head -c 200 state.json)"
+          else
+            echo "Ветки state ещё нет — используем кэш, если он есть"
+          fi
+
       - name: Запуск скрипта
         run: python main.py
+
+      - name: Сохранение состояния в ветку state
+        if: success() && env.DRY_RUN != 'true'
+        run: |
+          if [ ! -s state.json ]; then
+            echo "state.json пустой — сохранять нечего"
+            exit 0
+          fi
+          cp state.json "$RUNNER_TEMP/state.json"
+          cd "$RUNNER_TEMP"
+          rm -rf state-repo
+          git init -q state-repo
+          cd state-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth=1 origin state 2>/dev/null; then
+            git checkout -q -b state FETCH_HEAD
+          else
+            git checkout -q --orphan state
+          fi
+          cp "$RUNNER_TEMP/state.json" state.json
+          git add state.json
+          if git diff --cached --quiet; then
+            echo "state.json не изменился"
+            exit 0
+          fi
+          git commit -q -m "state: $(date +%F)"
+          git push -q origin state
+          echo "state.json сохранён в ветку state"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Алерт при падении
         if: failure()

@@ -3371,8 +3371,41 @@ def load_state(cfg: Config) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def posted_today_in_channel(cfg: Config, day: dt.date) -> bool:
+    """Есть ли в канале дайджест за этот день.
+
+    Вторая защита от двойной публикации: state.json может потеряться,
+    а канал — это то, что реально вышло. Если канал не прочитался,
+    считаем, что поста нет, — лучше риск дубля, чем пропущенный день.
+    """
+    try:
+        response = SESSION.get(cfg.digest_url, timeout=10)
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning(
+            "Проверка канала на сегодняшний пост: не удалось прочитать %s: %s",
+            cfg.digest_url,
+            describe_error(exc),
+        )
+        return False
+
+    for block in response.text.split("tgme_widget_message_wrap")[1:]:
+        raw_time = re.search(r'<time datetime="([^"]+)"', block)
+        if not raw_time or message_date_msk(raw_time.group(1)) != day:
+            continue
+        lowered = block.lower()
+        if "кинодень:" in lowered or "новостной дайджест" in lowered:
+            return True
+    return False
+
+
 def already_posted(cfg: Config, day: dt.date) -> bool:
-    return load_state(cfg).get("last_post_date") == day.isoformat()
+    if load_state(cfg).get("last_post_date") == day.isoformat():
+        return True
+    if posted_today_in_channel(cfg, day):
+        LOG.info("state.json не знает о сегодняшнем посте, но он уже есть в канале")
+        return True
+    return False
 
 
 def mark_posted(cfg: Config, day: dt.date, news=None) -> None:
