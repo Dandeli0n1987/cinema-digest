@@ -851,6 +851,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
             cluster["posts"],
             key=lambda post: (
                 sum(frequency[entity] for entity in story_entities(post["text"])),
+                post_value(post)[0],
                 post["relative"],
                 len(post["text"]),
             ),
@@ -1532,22 +1533,42 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
             LOG.info("Пропуск новости RSS %s (не про кино): %s", name, text[:80])
             continue
 
-        reason = duplicate_reason(text, [post["text"] for post in posts])
-        if reason:
+        candidate = {
+            "text": shorten_news_text(text, 320),
+            "views": 0,
+            "relative": RSS_RELATIVE_SCORE,
+            "age_hours": age_hours,
+            "channel": name,
+        }
+
+        duplicate_index = None
+        duplicate = None
+        for index, post in enumerate(posts):
+            reason = duplicate_reason(text, [post["text"]])
+            if reason:
+                duplicate_index = index
+                duplicate = reason
+                break
+
+        if duplicate_index is not None:
             stats["дубль"] += 1
-            LOG.info("Пропуск новости RSS %s (дубль: %s): %s", name, reason, text[:80])
+            # В ленте тоже встречается кадр и следом трейлер той же истории:
+            # оставляем трейлер, иначе он теряется из-за порядка материалов.
+            if post_value(candidate) > post_value(posts[duplicate_index]):
+                posts[duplicate_index] = candidate
+                LOG.info(
+                    "Замена дубля RSS %s (%s): оставляю более информативный пост",
+                    name,
+                    duplicate,
+                )
+            else:
+                LOG.info(
+                    "Пропуск новости RSS %s (дубль: %s): %s", name, duplicate, text[:80]
+                )
             continue
 
         stats["принято"] += 1
-        posts.append(
-            {
-                "text": shorten_news_text(text, 320),
-                "views": 0,
-                "relative": RSS_RELATIVE_SCORE,
-                "age_hours": age_hours,
-                "channel": name,
-            }
-        )
+        posts.append(candidate)
 
     return posts, stats
 
