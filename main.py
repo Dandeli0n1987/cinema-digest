@@ -820,6 +820,166 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
     return clusters
 
 
+# Насколько событие крупное. Мажор — увольнения, отмены, провалы, скандалы,
+# сделки; минор — трейлеры, кастинг, ремейки, интервью. Вес темы умножается
+# на популярность кластера, чтобы вирусный кастинг не обгонял смену
+# руководства студии.
+SIGNIFICANCE_MAJOR = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bувол",
+        r"\bубрал\w* из руководств",
+        r"\bсмен\w* руководств",
+        r"\bпокин\w* (?:пост|студи)",
+        r"\bназначен\w* (?:глав|руковод)",
+        r"\bотмен",
+        r"\bзакрыт",
+        r"\bне продл",
+        r"\bпрекрат",
+        r"\bзамороз",
+        r"\bпровал",
+        r"\bне окуп",
+        r"\bубыт",
+        r"\bсуд\b",
+        r"\bиск\b",
+        r"\bскандал",
+        r"\bарест",
+        r"\bпогиб",
+        r"\bумер",
+        r"\bскончал",
+        r"\bсделк",
+        r"\bкупил",
+        r"\bприобр",
+        r"\bпродал",
+        r"\bслияни",
+    )
+)
+SIGNIFICANCE_MINOR = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bтрейлер",
+        r"\bтизер",
+        r"\bпостер",
+        r"\bкадр",
+        r"\bфото",
+        r"\bснимется",
+        r"\bсыграет",
+        r"\bисполнит роль",
+        r"\bкастинг",
+        r"\bприсоединил",
+        r"\bремейк",
+        r"\bпереснимут",
+        r"\bинтервью",
+        r"\bпризнался",
+        r"\bрассказал",
+        r"\bпорассуждал",
+        r"\bмнение",
+        r"\bюбилей",
+        r"\bдень рождения",
+        r"\bпоздрав",
+    )
+)
+
+# Одна подборка не должна состоять из двух новостей об одной вселенной.
+FRANCHISE_PATTERNS = (
+    (
+        "DC",
+        re.compile(
+            r"\bDC\b|DC Studios|Ганн(?:а|ом|у|е)?\b|Сафран\w*|Супермен|Бэтмен|"
+            r"Фонар\w*|Глинолик\w*|Аквамен|Чудо-женщин\w*|\bФлэш\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Marvel",
+        re.compile(
+            r"Marvel|Марвел|\bMCU\b|Мстител\w*|Человек-паук|Дэдпул|"
+            r"\bТор\b|Локи",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Звёздные войны",
+        re.compile(
+            r"Звёздн\w* войн|Star Wars|далекую-далекую|Мандалор",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Гарри Поттер",
+        re.compile(r"Гарри Поттер|Хогвартс|\bПоттер\b", re.IGNORECASE),
+    ),
+    ("Дюна", re.compile(r"\bДюн[аеуы]\b", re.IGNORECASE)),
+    ("Аватар", re.compile(r"\bАватар\b", re.IGNORECASE)),
+    ("Форсаж", re.compile(r"Форсаж|Fast & Furious", re.IGNORECASE)),
+    ("Голодные игры", re.compile(r"Голодн\w* игр", re.IGNORECASE)),
+)
+
+
+def significance_factor(text: str) -> float:
+    """Вес темы: 1.6 за крупное событие, 0.65 за трейлер/кастинг, иначе 1.0."""
+    if any(pattern.search(text) for pattern in SIGNIFICANCE_MAJOR):
+        return 1.6
+    if any(pattern.search(text) for pattern in SIGNIFICANCE_MINOR):
+        return 0.65
+    return 1.0
+
+
+def story_franchise(text: str) -> str | None:
+    """Вселенная новости, чтобы не ставить DC дважды в одну подборку."""
+    for name, pattern in FRANCHISE_PATTERNS:
+        if pattern.search(text):
+            return name
+    return None
+
+
+def cluster_weight(cluster: dict) -> float:
+    """Вес кластера: популярность × значимость темы × подтверждение источников."""
+    sources = len(cluster["sources"])
+    return (
+        cluster["score"]
+        * significance_factor(cluster["text"])
+        * (1 + 0.35 * (sources - 1))
+    )
+
+
+def select_top_clusters(clusters: list[dict], limit: int) -> list[dict]:
+    """Берёт самые значимые истории с лимитами на канал и франшизу."""
+    clusters = sorted(clusters, key=cluster_weight, reverse=True)
+    selected: list[dict] = []
+    per_channel: dict[str, int] = {}
+    used_franchises: set[str] = set()
+
+    for cluster in clusters:
+        if per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL:
+            continue
+        key = story_franchise(cluster["text"])
+        if key and key in used_franchises:
+            continue
+        selected.append(cluster)
+        per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
+        if key:
+            used_franchises.add(key)
+        if len(selected) >= limit:
+            return selected
+
+    # Слотов не хватило — ослабляем лимит на канал, но не на франшизу:
+    # две новости об одной вселенной в подборке выглядят как повтор.
+    chosen = {id(cluster) for cluster in selected}
+    for cluster in clusters:
+        if id(cluster) in chosen:
+            continue
+        key = story_franchise(cluster["text"])
+        if key and key in used_franchises:
+            continue
+        selected.append(cluster)
+        if key:
+            used_franchises.add(key)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
 def visible_length(text: str) -> int:
     """Telegram считает UTF-16 code units, поэтому emoji весит 2."""
     visible = re.sub(r"<[^>]+>", "", text)
@@ -1389,122 +1549,32 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
 
     # Одна история из нескольких источников — один пункт с суммарным рейтингом.
     clusters = cluster_stories(filtered)
-    clusters.sort(key=lambda cluster: cluster["score"], reverse=True)
+    for cluster in clusters:
+        cluster["theme"] = significance_factor(cluster["text"])
+        cluster["weight"] = cluster_weight(cluster)
+    clusters.sort(key=lambda cluster: cluster["weight"], reverse=True)
 
     for index, cluster in enumerate(clusters[: max(limit * 3, limit)], 1):
         LOG.info(
-            "Кластер №%s: %s источник(ов) (%s), суммарный рейтинг %.2f: %s",
+            "Кластер №%s: %s источник(ов) (%s), рейтинг %.2f × тема %.2f = вес %.2f: %s",
             index, len(cluster["sources"]), ", ".join(cluster["sources"]),
-            cluster["score"], cluster["text"][:110],
+            cluster["score"], cluster["theme"], cluster["weight"],
+            cluster["text"][:110],
         )
 
-    # Сначала соблюдаем лимит на источник, затем добираем остальными.
-    selected: list[dict] = []
-    per_channel: dict[str, int] = {}
-    for cluster in clusters:
-        if per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL:
-            continue
-        selected.append(cluster)
-        per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
-        if len(selected) >= limit:
-            break
-
-    if len(selected) < limit:
-        chosen = {id(cluster) for cluster in selected}
-        for cluster in clusters:
-            if id(cluster) in chosen:
-                continue
-            selected.append(cluster)
-            if len(selected) >= limit:
-                break
+    selected = select_top_clusters(clusters, limit)
 
     for index, cluster in enumerate(selected, 1):
         LOG.info(
-            "Кандидат №%s [%s, ×%.2f, источников %s, возраст=%.1f ч]: %s",
+            "Кандидат №%s [%s, вес %.2f, источников %s, возраст=%.1f ч]: %s",
             index,
             cluster["channel"],
-            cluster["score"],
+            cluster["weight"],
             len(cluster["sources"]),
             cluster["age_hours"],
             cluster["text"][:110],
         )
     return [cluster["text"] for cluster in selected]
-
-
-NEWS_SELECTION_PROMPT = """Ты — редактор ленты киноновостей.
-Выбери {want} самых значимых события из списка ниже.
-
-Что важнее (по убыванию):
-1. Увольнения, назначения и смены руководства студий, крупные сделки.
-2. Отмены и закрытия проектов, провалы в прокате, суды и скандалы.
-3. Кастинг, трейлеры, ремейки, светские новости.
-
-Не выбирай два пункта об одном и том же событии.
-Верни ТОЛЬКО JSON-массив номеров, например [2, 4, 5]. Без пояснений.
-
-СПИСОК:
-{items}
-"""
-
-
-def build_selection_prompt(candidates: list[str], want: int) -> str:
-    items = "\n".join(
-        f"{index}. {candidate}" for index, candidate in enumerate(candidates, 1)
-    )
-    return NEWS_SELECTION_PROMPT.format(want=want, items=items)
-
-
-def parse_news_selection(answer: str, total: int, want: int) -> list[int]:
-    """Достаёт номера из ответа модели. Пустой список — ответ не годится."""
-    match = re.search(r"\[[^\[\]]*\]", answer or "")
-    if not match:
-        return []
-    numbers = [int(value) for value in re.findall(r"\d+", match.group(0))]
-    picked: list[int] = []
-    for number in numbers:
-        if 1 <= number <= total and number not in picked:
-            picked.append(number)
-    # Модель должна вернуть ровно столько номеров, сколько просили: иначе
-    # непонятно, какой из лишних пунктов она считает менее важным.
-    return picked if len(picked) == want else []
-
-
-def select_best_news(cfg: Config, candidates: list[str], want: int) -> list[str]:
-    """Выбирает самые значимые новости силами модели.
-
-    Рейтинг «просмотры / медиана канала» измеряет популярность, а не масштаб
-    события: вирусный кастинг легко обгоняет смену руководства студии. Поэтому
-    из кандидатов выбирает модель, а при её недоступности остаются первые
-    новости по рейтингу.
-    """
-    if want <= 0:
-        return []
-    if len(candidates) <= want:
-        return list(candidates)
-
-    prompt = build_selection_prompt(candidates, want)
-    providers = [("Gemini", call_gemini)]
-    if cfg.yandex_key and cfg.yandex_folder:
-        providers.append(("Yandex AI Studio", call_yandex))
-
-    for name, caller in providers:
-        answer = caller(cfg, prompt)
-        picked = parse_news_selection(answer or "", len(candidates), want)
-        if not picked:
-            if answer:
-                LOG.warning(
-                    "%s вернул непонятный выбор новостей: %s", name, answer[:120]
-                )
-            continue
-        LOG.info(
-            "Модель %s выбрала новости: %s",
-            name,
-            ", ".join(f"№{number}" for number in picked),
-        )
-        return [candidates[number - 1] for number in picked]
-
-    LOG.warning("Модель не выбрала новости, беру %s первых по рейтингу", want)
-    return list(candidates[:want])
 
 
 # ---------------------------------------------------------------------------
@@ -3060,7 +3130,8 @@ def main(argv=None) -> int:
     LOG.info(
         "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала "
         "(RSS — фиксированный %s), одна история из нескольких источников — один пункт, "
-        "из 6 кандидатов модель выбирает 3 самые значимые; "
+        "вес = рейтинг × тема (мажор 1.6, трейлер/кастинг 0.65) × подтверждение источников, "
+        "не больше одной новости на франшизу; "
         "каналы: %s; RSS: %s",
         cfg.news_max_age_hours,
         cfg.min_news_views or "без ограничения",
@@ -3101,16 +3172,10 @@ def main(argv=None) -> int:
     user_news, next_offset = get_user_submitted_news(cfg)
     final_news = list(user_news[:3])
     if len(final_news) < 3:
-        candidates = get_top_channel_news(cfg, exclude_news=final_news, limit=6)
         want = 3 - len(final_news)
-        chosen = select_best_news(cfg, candidates, want)
-        # Выбранная моделью новость могла оказаться дублем пользовательской —
-        # тогда добираем оставшихся кандидатов по рейтингу.
-        rest = [post for post in candidates if post not in chosen]
-        for post in chosen + rest:
-            if is_duplicate(post, final_news):
-                continue
-            final_news.append(post)
+        for post in get_top_channel_news(cfg, exclude_news=final_news, limit=want):
+            if not is_duplicate(post, final_news):
+                final_news.append(post)
             if len(final_news) >= 3:
                 break
 
