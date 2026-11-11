@@ -921,11 +921,19 @@ FRANCHISE_PATTERNS = (
 )
 
 
+def lead_sentence(text: str) -> str:
+    """Первое предложение: главный факт, по нему и оцениваем тему новости."""
+    text = URL_RE.sub(" ", text)
+    match = re.search(r"[.!?…](?:\s|$)", text)
+    return text[: match.end()] if match else text
+
+
 def significance_factor(text: str) -> float:
     """Вес темы: 1.6 за крупное событие, 0.65 за трейлер/кастинг, иначе 1.0."""
-    if any(pattern.search(text) for pattern in SIGNIFICANCE_MAJOR):
+    lead = lead_sentence(text)
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
         return 1.6
-    if any(pattern.search(text) for pattern in SIGNIFICANCE_MINOR):
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
         return 0.65
     return 1.0
 
