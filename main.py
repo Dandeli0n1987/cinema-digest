@@ -1659,7 +1659,12 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
 
 
 def get_top_channel_news(
-    cfg: Config, exclude_news, previous_news=None, limit: int = 6, min_count: int = 0
+    cfg: Config,
+    exclude_news,
+    previous_news=None,
+    limit: int = 6,
+    min_count: int = 0,
+    now_utc: dt.datetime | None = None,
 ) -> list[str]:
     """Собирает новости из каналов и RSS и ранжирует их относительно уровня источника.
 
@@ -1674,7 +1679,9 @@ def get_top_channel_news(
     пунктом. Просмотры поправлены на возраст поста, а сверх `min_count` новостей
     берутся только те, что проходят порог качества.
     """
-    now_utc = dt.datetime.now(dt.timezone.utc)
+    # now_utc передают регрессионные тесты: снимок канала проверяется
+    # на тот момент, когда он был сделан.
+    now_utc = now_utc or dt.datetime.now(dt.timezone.utc)
     cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
     urls = cfg.channel_urls or (DEFAULT_CHANNEL_URL,)
     rss_urls = cfg.rss_urls

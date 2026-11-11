@@ -1,0 +1,27 @@
+{
+  "captured_at": "2026-11-11T23:08:02+00:00",
+  "channels": [
+    "https://t.me/s/kinopoisk_soon",
+    "https://t.me/s/qewbsnews"
+  ],
+  "rss": [
+    "https://www.intermedia.ru/rss.xml"
+  ],
+  "digest_url": "https://t.me/s/vestnikkino",
+  "news_max_age_hours": 36,
+  "min_news_weight": 0.6,
+  "pages": {
+    "https://t.me/s/kinopoisk_soon": {
+      "file": "t.me_s_kinopoisk_soon.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/qewbsnews": {
+      "file": "t.me_s_qewbsnews.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/vestnikkino": {
+      "file": "t.me_s_vestnikkino.html",
+      "encoding": "utf-8"
+    }
+  }
+}
