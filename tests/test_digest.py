@@ -1,0 +1,281 @@
+"""Тесты отбора новостей и сборки поста.
+
+Запуск из корня репозитория:
+    python -m unittest discover -s tests -v
+Сеть и ключи не нужны.
+"""
+
+import datetime as dt
+import sys
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import main as m  # noqa: E402
+
+NOW = dt.datetime(2026, 11, 11, 10, 0, tzinfo=m.MSK)
+
+
+def make_cfg(**overrides):
+    cfg = m.Config(
+        tg_token="t", tg_chat_id="1", gemini_key="g", tmdb_key="k",
+        admin_chat_id=None, allowed_user_ids=frozenset(),
+        channel_urls=(), rss_urls=(), models=("x",), state_file=Path("state.json"),
+        force=False, dry_run=True, min_news_views=0, news_max_age_hours=36,
+        min_news_weight=m.DEFAULT_MIN_NEWS_WEIGHT, digest_url=m.DEFAULT_DIGEST_URL,
+        ru_quota=0, ru_quota_min_fame=2.4, min_actor_fame=2.3,
+        premiere_min_popularity=35, premiere_min_votes=10,
+        yandex_key="", yandex_folder="", yandex_models=(), yandex_base_url="",
+    )
+    return replace(cfg, **overrides)
+
+
+def cluster(text, score, channel="a", sources=None):
+    return {"text": text, "channel": channel, "sources": sources or [channel], "score": score}
+
+
+class StopWordsTest(unittest.TestCase):
+    """Пункт 1: стоп-слова смотрят только первое предложение."""
+
+    def test_real_news_pass(self):
+        for text in (
+            "Вышел первый трейлер «Дюны 3» Дени Вильнёва. Вместе с роликом студия показала и постер.",
+            "Умер режиссёр Дэвид Линч. Ему было 78 лет. Коллеги делятся словами памяти о мастере.",
+            "Фильм Пола Томаса Андерсона вошёл в основной конкурс Каннского фестиваля.",
+            "Сиквел «Гладиатора» собрал в прокате 400 млн долларов. Первый фильм 20 лет назад получил «Оскар».",
+            "Netflix запустила рекламную кампанию финального сезона «Очень странных дел».",
+            "Warner Bros. объявила о кадровых перестановках: студию покинул глава производства.",
+        ):
+            with self.subTest(text=text[:40]):
+                self.assertIsNone(m.stop_word_reason(text))
+
+    def test_junk_still_skipped(self):
+        for text in (
+            "Конкурс! Разыгрываем билеты на премьеру «Дюны». Условия в комментариях.",
+            "Мерч по «Дэдпулу» поступил в продажу.",
+            "Кинопоиск подготовил фильмы на выходные. Реклама. ООО Ромашка, erid: 2VtzqvXyz",
+            "В этот день вышел «Терминатор 2».",
+        ):
+            with self.subTest(text=text[:40]):
+                self.assertIsNotNone(m.stop_word_reason(text))
+
+
+class StillsAndTrailersTest(unittest.TestCase):
+    """Пункт 2: кадр — минор, а в кластере трейлер вытесняет кадр."""
+
+    def test_still_is_minor_not_skipped(self):
+        text = "Первый кадр из «Одиссеи» Кристофера Нолана опубликовал журнал Empire."
+        self.assertIsNone(m.stop_word_reason(text))
+        self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
+
+    def test_trailer_represents_cluster(self):
+        still = {
+            "text": "Первый кадр из «Одиссеи» Кристофера Нолана: Мэтт Дэймон, Том Холланд и Энн Хэтэуэй на съёмочной площадке Universal Pictures.",
+            "channel": "a", "relative": 3.0, "views": 9000, "age_hours": 2,
+        }
+        trailer = {
+            "text": "Вышел трейлер «Одиссеи» Кристофера Нолана с Мэттом Дэймоном.",
+            "channel": "b", "relative": 1.0, "views": 1000, "age_hours": 1,
+        }
+        clusters = m.cluster_stories([still, trailer])
+        self.assertEqual(len(clusters), 1)
+        self.assertIn("трейлер", clusters[0]["text"])
+        self.assertAlmostEqual(clusters[0]["score"], 4.0)
+
+
+class ThemeTest(unittest.TestCase):
+    """Пункты 3–4: «снимет» не минор, сокращения не рвут предложение."""
+
+    def test_will_shoot_is_not_minor(self):
+        self.assertEqual(
+            m.significance_factor("Кристофер Нолан снимет новый фильм для Universal."),
+            m.NEUTRAL_THEME,
+        )
+        self.assertEqual(
+            m.significance_factor("Опубликованы первые снимки со съёмок «Бэтмена 2»."),
+            m.MINOR_THEME,
+        )
+
+    def test_abbreviation_keeps_lead(self):
+        text = "Warner Bros. Discovery уволила главу DC Studios Джеймса Ганна. Причины не называются."
+        self.assertTrue(m.lead_sentence(text).startswith("Warner Bros. Discovery уволила"))
+        self.assertEqual(m.significance_factor(text), m.MAJOR_THEME)
+        self.assertEqual(
+            m.fallback_news_sentence(text),
+            "Warner Bros. Discovery уволила главу DC Studios Джеймса Ганна.",
+        )
+
+    def test_lowercase_after_mark_is_not_end(self):
+        text = "Фильм «Мама!» снял Даррен Аронофски. Второе предложение."
+        self.assertEqual(m.lead_sentence(text), "Фильм «Мама!» снял Даррен Аронофски.")
+        self.assertEqual(m.lead_sentence("Майкл Дж. Фокс вернётся в кино. Да."),
+                         "Майкл Дж. Фокс вернётся в кино.")
+
+
+class RankingTest(unittest.TestCase):
+    """Пункты 11–16."""
+
+    def test_age_adjustment(self):
+        fresh = m.age_adjusted_views(2000, 2)     # 2 ч: набрал треть
+        old = m.age_adjusted_views(5000, 20)      # 20 ч: набрал 5/6
+        self.assertGreater(fresh, old * 0.9)
+        # Моложе часа не раздуваем больше, чем как часовой.
+        self.assertEqual(m.age_adjusted_views(100, 0.1), m.age_adjusted_views(100, 1))
+
+    def test_window_default(self):
+        self.assertEqual(m.DEFAULT_NEWS_MAX_AGE_HOURS, 36)
+
+    def test_no_double_bonus_for_sources(self):
+        one = cluster("Студия отменила сериал «Икс».", 2.0, sources=["a", "b"])
+        self.assertAlmostEqual(m.cluster_weight(one), 2.0 * m.MAJOR_THEME)
+
+    def test_strong_minor_beats_weak_neutral(self):
+        casting = cluster("Аарон Тейлор-Джонсон сыграет Джеймса Бонда, объявила Amazon.", 6.0,
+                          sources=["a", "b"])
+        weak = cluster("Онлайн-кинотеатр обновил раздел с подборками фильмов.", 0.2, channel="b")
+        picked = m.select_top_clusters([weak, casting], 1)
+        self.assertIs(picked[0], casting)
+
+    def test_ordinary_trailer_beats_viral_casting(self):
+        casting = cluster("Джейкоб Элорди сыграет Хитклиффа в новой экранизации.", 3.0)
+        trailer = cluster("Вышел трейлер фильма «Чернила».", 1.1, channel="b")
+        self.assertIs(m.select_top_clusters([casting, trailer], 1)[0], trailer)
+
+    def test_quality_threshold_for_third_slot(self):
+        clusters = [
+            cluster("Студия отменила сериал «Икс».", 2.0, channel="a"),
+            cluster("Вышел трейлер «Игрек».", 0.3, channel="b"),
+            cluster("Актёр рассказал о съёмках «Зет».", 0.5, channel="c"),
+        ]
+        picked = m.select_top_clusters(clusters, 3, min_weight=0.6, min_count=2)
+        self.assertEqual(len(picked), 2)
+        picked = m.select_top_clusters(clusters, 3, min_weight=0.1, min_count=2)
+        self.assertEqual(len(picked), 3)
+
+    def test_page_median_used(self):
+        html_page = "".join(
+            f'<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text js">'
+            f'{text}</div><span class="tgme_widget_message_views">{views}</span>'
+            f'<time datetime="{(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=age)).isoformat()}"></time></div>'
+            for text, views, age in (
+                ("Студия Warner Bros. отменила сериал «Икс» после первого сезона, сообщает Deadline.", "1.2K", 3),
+                ("Старый пост про кино, который уже не попадает в окно свежести канала.", "4K", 60),
+                ("Ещё один старый пост про кино, который уже не попадает в окно свежести.", "4K", 70),
+                ("И третий старый пост про сериал, который тоже давно вне окна свежести.", "4K", 80),
+            )
+        )
+        response = mock.Mock(text=html_page)
+        response.raise_for_status = mock.Mock()
+        now = dt.datetime.now(dt.timezone.utc)
+        with mock.patch.object(m.SESSION, "get", return_value=response):
+            posts, stats = m.fetch_channel_posts(
+                make_cfg(), "https://t.me/s/test", now, now - dt.timedelta(hours=36)
+            )
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(stats["_baseline_posts"], 4)
+        self.assertGreater(stats["_baseline"], posts[0]["adjusted"] * 0.9)
+
+
+class PreviousDigestTest(unittest.TestCase):
+    """Прошлый кинодень берётся из канала, с ручными правками и ссылками."""
+
+    PAGE = (
+        '<div class="tgme_widget_message_wrap"><time datetime="2026-11-10T07:01:00+00:00"></time>'
+        '<div class="tgme_widget_message_text js">🗓 Кинодень: 10 ноября 2026<br/><br/>'
+        '— Новостной дайджест:<br/>• <b>Новость, которую поправили руками в канале.</b><br/>'
+        '• <b>Вышел <a href="https://youtu.be/abc">трейлер</a> «Одиссеи» Нолана.</b><br/><br/>'
+        '— Именинники дня:<br/>• Кто-то<br/>📰 <a href="https://t.me/vestnikkino">Киновестник</a>'
+        '</div></div>'
+        '<div class="tgme_widget_message_wrap"><time datetime="2026-11-11T07:01:00+00:00"></time>'
+        '<div class="tgme_widget_message_text js">— Новостной дайджест:<br/>'
+        '• <b>Сегодняшняя новость, её не берём.</b></div></div>'
+    )
+
+    def test_channel_first_with_links(self):
+        response = mock.Mock(text=self.PAGE)
+        response.raise_for_status = mock.Mock()
+        with mock.patch.object(m.SESSION, "get", return_value=response), \
+                mock.patch.object(m, "load_state", return_value={"last_news": ["из state"]}):
+            news = m.load_previous_news(make_cfg(), NOW.date())
+        self.assertEqual(news[0], "Новость, которую поправили руками в канале.")
+        self.assertIn("(https://youtu.be/abc)", news[1])
+        self.assertEqual(len(news), 2)
+
+    def test_state_is_fallback(self):
+        with mock.patch.object(m.SESSION, "get", side_effect=OSError("offline")), \
+                mock.patch.object(m, "load_state", return_value={"last_news": ["из state"]}):
+            self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), ["из state"])
+
+
+class GenerationTest(unittest.TestCase):
+    """Пункты 20–21: модель пишет только новости, проверяется каждая строка."""
+
+    SOURCES = [
+        "Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов. Подробности (https://variety.com/x).",
+        "Вышел трейлер «Одиссеи» Кристофера Нолана.",
+    ]
+    PEOPLE = [{"name": "Леонардо ДиКаприо", "age": 52, "role": "", "movies": "«Титаник»"}]
+
+    def test_good_answer(self):
+        answer = (
+            "Вот пересказ:\n"
+            '1. Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов, <a href="https://variety.com/x">пишет</a> Variety.\n'
+            "2. Вышел трейлер «Одиссеи» Кристофера Нолана."
+        )
+        lines, reasons = m.parse_llm_news(answer, self.SOURCES)
+        self.assertEqual(reasons, [])
+        post = m.build_digest(NOW, lines, self.PEOPLE)
+        self.assertIn('<a href="https://variety.com/x">пишет</a>', post)
+        self.assertIn("Леонардо ДиКаприо (<i>52 года</i>)", post)
+
+    def test_rejects(self):
+        cases = {
+            "оборван": "1. Warner Bros. отменила сиквел «Бэтмена».\n2. Вышел трейлер «Одиссеи» Кристоф",
+            "мало строк": "1. Warner Bros. отменила сиквел «Бэтмена».",
+            "чужое число": "1. Warner Bros. отменила сиквел «Бэтмена» за 300 млн долларов.\n2. Вышел трейлер «Одиссеи».",
+            "чужая ссылка": '1. Warner Bros. <a href="https://evil.example">отменила</a> сиквел.\n2. Вышел трейлер «Одиссеи».',
+            "два предложения": "1. Warner Bros. отменила сиквел. Причины неизвестны.\n2. Вышел трейлер «Одиссеи».",
+        }
+        for name, answer in cases.items():
+            with self.subTest(name):
+                lines, reasons = m.parse_llm_news(answer, self.SOURCES)
+                self.assertIsNone(lines)
+                self.assertTrue(reasons)
+
+    def test_html_is_escaped(self):
+        lines, reasons = m.parse_llm_news(
+            "1. Студия <script>x</script> отменила сиквел «Бэтмена» & всё.\n2. Вышел трейлер «Одиссеи».",
+            self.SOURCES,
+        )
+        self.assertEqual(reasons, [])
+        self.assertNotIn("<script>", lines[0])
+        self.assertIn("&amp;", lines[0])
+
+    def test_model_never_sees_people(self):
+        prompt = m.build_prompt(self.SOURCES)
+        self.assertNotIn("ДиКаприо", prompt)
+        self.assertIn("ровно 2", prompt)
+
+    def test_fallback_when_models_fail(self):
+        cfg = make_cfg()
+        with mock.patch.object(m, "call_gemini", return_value=None):
+            post = m.generate_digest_text(cfg, NOW, self.PEOPLE, self.SOURCES, [])
+        self.assertIn("— Новостной дайджест:", post)
+        self.assertIn("Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов.", post)
+        self.assertIn("Леонардо ДиКаприо", post)
+
+    def test_repair_then_success(self):
+        answers = iter([
+            "1. Warner Bros. отменила сиквел «Бэтмена».",
+            "1. Warner Bros. отменила сиквел «Бэтмена».\n2. Вышел трейлер «Одиссеи» Кристофера Нолана.",
+        ])
+        with mock.patch.object(m, "call_gemini", side_effect=lambda cfg, prompt: next(answers)):
+            post = m.generate_digest_text(make_cfg(), NOW, self.PEOPLE, self.SOURCES, [])
+        self.assertIn("• <b>Вышел трейлер «Одиссеи» Кристофера Нолана.</b>", post)
+
+
+if __name__ == "__main__":
+    unittest.main()
