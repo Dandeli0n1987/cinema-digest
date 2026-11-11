@@ -2593,6 +2593,11 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
         )
         rule += 1
         lines.append(
+            f"{rule}. Пиши прямой факт: кто что сделал. Не меняй причину и следствие местами "
+            "и не начинай со слов «Смотрим», «Делимся», «А вы»."
+        )
+        rule += 1
+        lines.append(
             f'{rule}. Если в новости есть ссылка в скобках (http...), встрой её в предложение через <a href="URL">слово</a>.'
         )
         rule += 1
