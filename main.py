@@ -2598,6 +2598,11 @@ def build_prompt(now: dt.datetime, celebrities, selected_news, premieres=None) -
         )
         rule += 1
         lines.append(
+            f"{rule}. Главный факт бери из первого предложения источника и не заменяй его "
+            "второстепенной деталью. Названия в кавычках не склоняй: «Чернила», а не «Чернилах»."
+        )
+        rule += 1
+        lines.append(
             f'{rule}. Если в новости есть ссылка в скобках (http...), встрой её в предложение через <a href="URL">слово</a>.'
         )
         rule += 1
