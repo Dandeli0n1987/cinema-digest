@@ -782,6 +782,15 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
         if len(shared_entities) >= 2:
             common = ", ".join(sorted(shared_entities)[:3])
             return f"общие имена: {common}"
+        # Вчера писали про того же человека, и сегодня совпадает не только
+        # имя, но и суть истории («уволили» → «причины увольнения»).
+        if len(shared_entities) == 1:
+            shared_words = (
+                (clean_words(new_text) - GENERIC_NEWS_WORDS)
+                & (clean_words(text) - GENERIC_NEWS_WORDS)
+            )
+            if len(shared_words) >= 4:
+                return f"имя и общий сюжет: {next(iter(shared_entities))}"
 
     return duplicate_reason(new_text, previous)
 
@@ -909,8 +918,8 @@ SIGNIFICANCE_MINOR = tuple(
         r"\bпостер",
         r"\bкадр",
         r"\bфото",
-        r"\bснимется",
-        r"\bсыграет",
+        r"\bсним\w*",
+        r"\bсыгра\w*",
         r"\bисполнит роль",
         r"\bкастинг",
         r"\bприсоединил",
@@ -978,7 +987,7 @@ def lead_sentence(text: str) -> str:
 
 
 def significance_factor(text: str) -> float:
-    """Вес темы: 1.6 за крупное событие, 1.2/1.4 за трейлер, 0.65 за остальное.
+    """Вес темы: 1.6 за крупное событие, 1.4/1.6 за трейлер, 0.65 за остальное.
 
     Тему определяет первое предложение: смерть или скандал в подробностях
     не должны превращать кастинг в мажорную новость.
@@ -987,7 +996,7 @@ def significance_factor(text: str) -> float:
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
         return 1.6
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
-        return 1.4 if DIRECTOR_RE.search(lead) else 1.2
+        return 1.6 if DIRECTOR_RE.search(lead) else 1.4
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
         return 0.65
     return 1.0
@@ -3356,7 +3365,7 @@ def main(argv=None) -> int:
     LOG.info(
         "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала "
         "(RSS — фиксированный %s), одна история из нескольких источников — один пункт, "
-        "вес = рейтинг × тема (мажор 1.6, трейлер 1.2 или 1.4 с известным режиссёром, "
+        "вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 с известным режиссёром, "
         "кастинг/ремейк/интервью 0.65) × подтверждение источников, "
         "не больше одной новости на франшизу, повторы прошлого кинодня исключаются; "
         "каналы: %s; RSS: %s",
