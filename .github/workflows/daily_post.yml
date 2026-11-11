@@ -50,6 +50,7 @@ jobs:
       MIN_NEWS_VIEWS: ${{ vars.MIN_NEWS_VIEWS }}
       NEWS_MAX_AGE_HOURS: ${{ vars.NEWS_MAX_AGE_HOURS }}
       CHANNEL_URLS: ${{ vars.CHANNEL_URLS }}
+      RSS_URLS: ${{ vars.RSS_URLS }}
       RU_ACTOR_QUOTA: ${{ vars.RU_ACTOR_QUOTA }}
       RU_QUOTA_MIN_FAME: ${{ vars.RU_QUOTA_MIN_FAME }}
       MIN_ACTOR_FAME: ${{ vars.MIN_ACTOR_FAME }}

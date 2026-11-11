@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import email.utils
 import html
 import io
 import json
@@ -35,6 +36,7 @@ import re
 import statistics
 import time
 import urllib.parse
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,6 +74,10 @@ DEFAULT_CHANNEL_URLS = (DEFAULT_CHANNEL_URL, "https://t.me/s/qewbsnews")
 
 # Сколько новостей максимум брать с одного канала, чтобы пост не был монологом.
 MAX_NEWS_PER_CHANNEL = 2
+
+# RSS-источники не отдают просмотры. Чтобы они не проигрывали каналам
+# с медианой, считаем их «средним» материалом: рейтинг 1.0.
+RSS_RELATIVE_SCORE = 1.0
 
 # Порядок важен: сначала пробуем более качественные модели.
 DEFAULT_MODELS = (
@@ -307,6 +313,7 @@ class Config:
     admin_chat_id: str | None
     allowed_user_ids: frozenset[int]
     channel_urls: tuple[str, ...]
+    rss_urls: tuple[str, ...]
     models: tuple[str, ...]
     state_file: Path
     force: bool
@@ -390,6 +397,21 @@ def _parse_channel_urls() -> tuple[str, ...]:
     return tuple(normalized) or (DEFAULT_CHANNEL_URL,)
 
 
+def _parse_rss_urls() -> tuple[str, ...]:
+    """RSS_URLS — список лент через запятую или пробел. Пусто — только каналы."""
+    raw = os.getenv("RSS_URLS", "").strip()
+    if not raw:
+        return ()
+    urls: list[str] = []
+    for part in re.split(r"[,\s]+", raw):
+        part = part.strip()
+        if not part or "://" not in part:
+            continue
+        if part not in urls:
+            urls.append(part)
+    return tuple(urls)
+
+
 def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
     allowed_raw = os.getenv("ALLOWED_USER_IDS", "").replace(" ", "")
     allowed = frozenset(
@@ -416,6 +438,7 @@ def load_config(*, force: bool = False, dry_run: bool = False) -> Config:
         admin_chat_id=os.getenv("TELEGRAM_ADMIN_CHAT_ID", "").strip() or None,
         allowed_user_ids=allowed,
         channel_urls=_parse_channel_urls(),
+        rss_urls=_parse_rss_urls(),
         models=models,
         state_file=Path(os.getenv("STATE_FILE", "state.json")),
         force=force or _env_bool("FORCE"),
@@ -666,6 +689,85 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
 def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
     """Похожесть по Жаккару + совпадение названий в «кавычках»."""
     return duplicate_reason(text, existing_texts, threshold) is not None
+
+
+def canonical_url(url: str) -> str:
+    """Оставляет от ссылки только то, что опознаёт статью.
+
+    Убирает протокол, www, utm-метки и хвостовую пунктуацию. Для YouTube
+    сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
+    """
+    url = (url or "").strip().strip(".,;:!?)]}\"'»")
+    if not url:
+        return ""
+    parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return ""
+
+    path = parsed.path.rstrip("/")
+    if host == "youtu.be":
+        video = path.lstrip("/")
+        return f"youtube:{video}" if video else host
+    if host.endswith("youtube.com"):
+        video = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
+        return f"youtube:{video}" if video else f"{host}{path}"
+    return f"{host}{path}"
+
+
+def canonical_urls(text: str) -> set[str]:
+    return {
+        key
+        for key in (canonical_url(url) for url in URL_RE.findall(text))
+        if key
+    }
+
+
+def cluster_stories(posts: list[dict]) -> list[dict]:
+    """Склеивает пересказы одной новости в кластеры.
+
+    Посты должны быть отсортированы по рейтингу: первый в кластере становится
+    представителем. Рейтинг кластера — сумма рейтингов всех источников, поэтому
+    новость, которую подхватили несколько каналов, поднимается выше.
+    """
+    clusters: list[dict] = []
+    for post in posts:
+        urls = canonical_urls(post["text"])
+        for cluster in clusters:
+            same_story = bool(urls & cluster["urls"]) or (
+                duplicate_reason(post["text"], [cluster["text"]]) is not None
+            )
+            if not same_story:
+                continue
+            cluster["score"] += post["relative"]
+            cluster["sources"].append(post["channel"])
+            cluster["urls"] |= urls
+            # Представитель — самый популярный источник; если у него текст
+            # короче, берём более полный вариант, чтобы модели было из чего
+            # собрать предложение.
+            if len(post["text"]) > len(cluster["text"]) and (
+                post["relative"] >= cluster["best_relative"]
+            ):
+                cluster["text"] = post["text"]
+                cluster["channel"] = post["channel"]
+                cluster["best_relative"] = post["relative"]
+                cluster["age_hours"] = post["age_hours"]
+            break
+        else:
+            clusters.append(
+                {
+                    "text": post["text"],
+                    "channel": post["channel"],
+                    "sources": [post["channel"]],
+                    "urls": urls,
+                    "score": post["relative"],
+                    "best_relative": post["relative"],
+                    "age_hours": post["age_hours"],
+                }
+            )
+    return clusters
 
 
 def visible_length(text: str) -> int:
@@ -930,16 +1032,192 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
     return posts, stats
 
 
+def parse_rss_date(raw: str) -> dt.datetime | None:
+    """Разбирает дату RSS (RFC-822) или Atom (ISO-8601) в UTC."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    parsed = None
+    try:
+        parsed = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None:
+        try:
+            parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def parse_rss_items(xml_text: str) -> list[dict]:
+    """Достаёт из RSS/Atom-ленты заголовки, ссылки, описания и даты."""
+    if not xml_text or not xml_text.strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text.lstrip("\ufeff \t\r\n"))
+    except ET.ParseError as exc:
+        LOG.warning("RSS: не удалось разобрать XML: %s", exc)
+        return []
+
+    items: list[dict] = []
+    for node in root.iter():
+        tag = node.tag.rsplit("}", 1)[-1].lower()
+        if tag not in {"item", "entry"}:
+            continue
+        fields: dict[str, str] = {}
+        for child in node:
+            name = child.tag.rsplit("}", 1)[-1].lower()
+            value = (child.text or "").strip()
+            if name == "link" and not value:
+                value = (child.attrib.get("href") or "").strip()
+            if name and value and name not in fields:
+                fields[name] = value
+
+        title = strip_tags(fields.get("title", ""))
+        if not title:
+            continue
+        link = fields.get("link") or fields.get("guid") or fields.get("id") or ""
+        description = strip_tags(
+            fields.get("description")
+            or fields.get("summary")
+            or fields.get("encoded")
+            or fields.get("content")
+            or ""
+        )
+        items.append(
+            {
+                "title": title,
+                "link": link,
+                "description": description,
+                "published": parse_rss_date(
+                    fields.get("pubdate")
+                    or fields.get("published")
+                    or fields.get("updated")
+                    or fields.get("date")
+                    or ""
+                ),
+            }
+        )
+    return items
+
+
+def decode_rss(raw: bytes, declared: str = "") -> str:
+    """Декодирует ленту: кодировка из XML-заголовка важнее HTTP-заголовков."""
+    candidates: list[str] = []
+    match = re.search(rb'encoding=["\']([A-Za-z0-9_-]+)["\']', raw[:300])
+    if match:
+        candidates.append(match.group(1).decode("ascii", "ignore"))
+    if declared:
+        candidates.append(declared)
+    candidates.extend(("utf-8", "cp1251"))
+    for encoding in candidates:
+        try:
+            return raw.decode(encoding, errors="strict")
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict], dict]:
+    """Читает RSS-ленту и возвращает материалы в том же виде, что и посты каналов."""
+    name = (urllib.parse.urlsplit(url).hostname or url).lower()
+    if name.startswith("www."):
+        name = name[4:]
+    stats = {
+        "всего": 0, "старое": 0, "без даты": 0, "короткое": 0, "стоп-слово": 0,
+        "не про кино": 0, "дубль": 0, "мало просмотров": 0, "принято": 0,
+    }
+
+    try:
+        response = SESSION.get(url, timeout=15)
+        response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("RSS %s: не удалось прочитать: %s", name, describe_error(exc))
+        return [], stats
+
+    items = parse_rss_items(decode_rss(response.content, response.encoding or ""))
+    stats["всего"] = len(items)
+    posts: list[dict] = []
+
+    for item in items:
+        published = item["published"]
+        if published is None:
+            stats["без даты"] += 1
+            continue
+        age_hours = max(0.0, (now_utc - published).total_seconds() / 3600)
+        if published < cutoff:
+            stats["старое"] += 1
+            continue
+
+        text = item["title"]
+        description = item["description"]
+        if description and description != text:
+            if text[:25].lower() in description.lower():
+                text = description
+            else:
+                text = f"{text}. {description}"
+        text = strip_channel_signature(text)
+
+        if len(text) < 30:
+            stats["короткое"] += 1
+            continue
+
+        matched = next((pattern for pattern in SKIP_PATTERNS if pattern.search(text)), None)
+        if matched:
+            stats["стоп-слово"] += 1
+            LOG.info("Пропуск новости RSS %s (стоп-слово %s): %s", name, matched.pattern, text[:80])
+            continue
+
+        low_value = low_value_news_reason(text)
+        if low_value:
+            stats["стоп-слово"] += 1
+            LOG.info("Пропуск новости RSS %s (%s): %s", name, low_value, text[:80])
+            continue
+
+        if not CINEMA_TOPIC_RE.search(text):
+            stats["не про кино"] += 1
+            LOG.info("Пропуск новости RSS %s (не про кино): %s", name, text[:80])
+            continue
+
+        reason = duplicate_reason(text, [post["text"] for post in posts])
+        if reason:
+            stats["дубль"] += 1
+            LOG.info("Пропуск новости RSS %s (дубль: %s): %s", name, reason, text[:80])
+            continue
+
+        stats["принято"] += 1
+        posts.append(
+            {
+                "text": shorten_news_text(text, 320),
+                "views": 0,
+                "relative": RSS_RELATIVE_SCORE,
+                "age_hours": age_hours,
+                "channel": name,
+            }
+        )
+
+    return posts, stats
+
+
 def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]:
-    """Собирает новости из всех каналов и ранжирует их относительно уровня канала.
+    """Собирает новости из каналов и RSS и ранжирует их относительно уровня источника.
 
     Абсолютные просмотры нельзя сравнивать между каналами: у большого канала
     50 000 — обычный пост, у маленького — вирусный. Поэтому рейтинг считается как
-    просмотры / медиана просмотров этого канала.
+    просмотры / медиана просмотров этого канала. У RSS просмотров нет, поэтому
+    им назначается фиксированный средний рейтинг.
+
+    Пересказы одной новости из разных источников склеиваются в кластер, а его
+    рейтинг — сумма рейтингов источников: популярная история поднимается наверх,
+    но в пост попадает одним пунктом.
     """
     now_utc = dt.datetime.now(dt.timezone.utc)
     cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
     urls = cfg.channel_urls or (DEFAULT_CHANNEL_URL,)
+    rss_urls = cfg.rss_urls
     names = ", ".join("@" + url.rstrip("/").rsplit("/", 1)[-1] for url in urls)
 
     LOG.info(
@@ -948,25 +1226,46 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
         cfg.news_max_age_hours,
         cfg.min_news_views or "без ограничения",
     )
+    if rss_urls:
+        LOG.info("RSS-источники: %s", ", ".join(rss_urls))
 
     channels: list[tuple[str, list[dict], dict]] = []
-    with ThreadPoolExecutor(max_workers=min(4, len(urls))) as executor:
-        futures = {
+    rss_feeds: list[tuple[str, list[dict], dict]] = []
+    workers = max(1, min(6, len(urls) + len(rss_urls)))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        channel_futures = {
             executor.submit(fetch_channel_posts, cfg, url, now_utc, cutoff): url
             for url in urls
         }
-        for future in as_completed(futures):
-            url = futures[future]
-            username = url.rstrip("/").rsplit("/", 1)[-1]
+        rss_futures = {
+            executor.submit(fetch_rss_posts, cfg, url, now_utc, cutoff): url
+            for url in rss_urls
+        }
+        for future in as_completed({**channel_futures, **rss_futures}):
+            url = channel_futures.get(future) or rss_futures[future]
+            is_rss = future in rss_futures
+            label = (urllib.parse.urlsplit(url).hostname or url).lower()
+            if label.startswith("www."):
+                label = label[4:]
+            if not is_rss:
+                label = url.rstrip("/").rsplit("/", 1)[-1]
             try:
                 posts, stats = future.result()
             except Exception as exc:  # noqa: BLE001
-                LOG.warning("Канал @%s: %s", username, describe_error(exc))
+                LOG.warning("%s %s: %s", "RSS" if is_rss else "Канал", label, describe_error(exc))
                 continue
-            channels.append((username, posts, stats))
+            if is_rss:
+                rss_feeds.append((label, posts, stats))
+            else:
+                channels.append((label, posts, stats))
 
     order = {url.rstrip("/").rsplit("/", 1)[-1]: index for index, url in enumerate(urls)}
     channels.sort(key=lambda item: order.get(item[0], 99))
+    rss_order = {
+        (urllib.parse.urlsplit(url).hostname or url).lower().removeprefix("www."): index
+        for index, url in enumerate(rss_urls)
+    }
+    rss_feeds.sort(key=lambda item: rss_order.get(item[0], 99))
 
     all_posts: list[dict] = []
     for username, posts, stats in channels:
@@ -987,53 +1286,72 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
             post["relative"] = post["views"] / denominator
             all_posts.append(post)
 
+    for name, posts, stats in rss_feeds:
+        LOG.info(
+            "RSS %s: всего %s | принято %s, старое %s, без даты %s, короткое %s, "
+            "стоп-слово %s, не про кино %s, дубль %s",
+            name, stats["всего"], stats["принято"], stats["старое"],
+            stats["без даты"], stats["короткое"], stats["стоп-слово"],
+            stats["не про кино"], stats["дубль"],
+        )
+        all_posts.extend(posts)
+
     all_posts.sort(key=lambda post: (post["relative"], post["views"]), reverse=True)
 
-    # Дедуп между каналами: одна и та же новость может прийти из двух источников.
-    unique: list[dict] = []
-    seen_texts = list(exclude_news)
+    # Отсекаем то, что уже было в дайджесте или прислано пользователем.
+    filtered: list[dict] = []
     for post in all_posts:
-        reason = duplicate_reason(post["text"], seen_texts)
+        reason = duplicate_reason(post["text"], list(exclude_news))
         if reason:
             LOG.info(
-                "Пропуск новости [@%s] (дубль между каналами: %s): %s",
+                "Пропуск новости [@%s] (уже была: %s): %s",
                 post["channel"], reason, post["text"][:80],
             )
             continue
-        unique.append(post)
-        seen_texts.append(post["text"])
+        filtered.append(post)
 
-    # Сначала соблюдаем лимит на канал, затем добираем остальными.
+    # Одна история из нескольких источников — один пункт с суммарным рейтингом.
+    clusters = cluster_stories(filtered)
+    clusters.sort(key=lambda cluster: cluster["score"], reverse=True)
+
+    for index, cluster in enumerate(clusters[: max(limit * 3, limit)], 1):
+        LOG.info(
+            "Кластер №%s: %s источник(ов) (%s), суммарный рейтинг %.2f: %s",
+            index, len(cluster["sources"]), ", ".join(cluster["sources"]),
+            cluster["score"], cluster["text"][:110],
+        )
+
+    # Сначала соблюдаем лимит на источник, затем добираем остальными.
     selected: list[dict] = []
     per_channel: dict[str, int] = {}
-    for post in unique:
-        if per_channel.get(post["channel"], 0) >= MAX_NEWS_PER_CHANNEL:
+    for cluster in clusters:
+        if per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL:
             continue
-        selected.append(post)
-        per_channel[post["channel"]] = per_channel.get(post["channel"], 0) + 1
+        selected.append(cluster)
+        per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
         if len(selected) >= limit:
             break
 
     if len(selected) < limit:
-        chosen_ids = {id(post) for post in selected}
-        for post in unique:
-            if id(post) in chosen_ids:
+        chosen = {id(cluster) for cluster in selected}
+        for cluster in clusters:
+            if id(cluster) in chosen:
                 continue
-            selected.append(post)
+            selected.append(cluster)
             if len(selected) >= limit:
                 break
 
-    for index, post in enumerate(selected, 1):
+    for index, cluster in enumerate(selected, 1):
         LOG.info(
-            "Кандидат №%s [@%s, ×%.2f, views=%s, возраст=%.1f ч]: %s",
+            "Кандидат №%s [%s, ×%.2f, источников %s, возраст=%.1f ч]: %s",
             index,
-            post["channel"],
-            post["relative"],
-            post["views"],
-            post["age_hours"],
-            post["text"][:110],
+            cluster["channel"],
+            cluster["score"],
+            len(cluster["sources"]),
+            cluster["age_hours"],
+            cluster["text"][:110],
         )
-    return [post["text"] for post in selected]
+    return [cluster["text"] for cluster in selected]
 
 
 # ---------------------------------------------------------------------------
@@ -2576,11 +2894,14 @@ def main(argv=None) -> int:
 
     LOG.info("Собираем дайджест за %s", today)
     LOG.info(
-        "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала; "
-        "каналы: %s",
+        "Критерии: новости — окно %s ч, минимум просмотров %s, рейтинг = просмотры / медиана канала "
+        "(RSS — фиксированный %s), одна история из нескольких источников — один пункт; "
+        "каналы: %s; RSS: %s",
         cfg.news_max_age_hours,
         cfg.min_news_views or "без ограничения",
+        RSS_RELATIVE_SCORE,
         ", ".join("@" + url.rsplit("/", 1)[-1] for url in cfg.channel_urls),
+        ", ".join(cfg.rss_urls) or "нет",
     )
     LOG.info(
         "Критерии: именинники — живые, родились в этот день, "
