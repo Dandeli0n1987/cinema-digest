@@ -173,6 +173,10 @@ SKIP_PATTERNS = tuple(
         r"\bлего[- ]?набор",
         r"\bнабор\b[^.]{0,30}\b(?:лего|lego)\b",
         r"\bфан-арт",
+        r"\bпоздравляем\b",
+        r"\bс дн[её]м рождения\b",
+        r"\bпромежуточные итоги\b",
+        r"\bспецпроект\b",
     )
 )
 
@@ -725,6 +729,31 @@ def canonical_urls(text: str) -> set[str]:
     }
 
 
+# Имена, студии и издания: «Джеймс Ганн», «DC Studios», «The Wrap».
+# Нужны, чтобы склеивать одну историю, даже когда её пересказывают разными словами.
+ENTITY_RE = re.compile(
+    r"\b([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\-]+(?:\s+[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9\-]+)+)\b"
+)
+ENTITY_STOP_PREFIXES = frozenset(
+    {
+        "издание", "новый", "новая", "новые", "согласно", "подробнее", "компания",
+        "студия", "сериал", "фильм", "премьера", "первые", "главные", "новости",
+        "тяжело", "занятой", "приехали", "сейчас", "источник",
+    }
+)
+
+
+def story_entities(text: str) -> set[str]:
+    """Возвращает имена, названия и студии в тексте — без падежных окончаний."""
+    entities: set[str] = set()
+    for match in ENTITY_RE.finditer(URL_RE.sub(" ", text)):
+        words = match.group(1).split()
+        if words[0].lower() in ENTITY_STOP_PREFIXES:
+            continue
+        entities.add(" ".join(stem_token(word.lower()) for word in words))
+    return entities
+
+
 def cluster_stories(posts: list[dict]) -> list[dict]:
     """Склеивает пересказы одной новости в кластеры.
 
@@ -735,15 +764,22 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
     clusters: list[dict] = []
     for post in posts:
         urls = canonical_urls(post["text"])
+        entities = story_entities(post["text"])
         for cluster in clusters:
-            same_story = bool(urls & cluster["urls"]) or (
-                duplicate_reason(post["text"], [cluster["text"]]) is not None
+            same_story = (
+                bool(urls & cluster["urls"])
+                or duplicate_reason(post["text"], [cluster["text"]]) is not None
+                or len(entities & cluster["entities"]) >= 2
             )
             if not same_story:
                 continue
-            cluster["score"] += post["relative"]
-            cluster["sources"].append(post["channel"])
+            # Один и тот же канал мог написать о сюжете дважды — это не повод
+            # удваивать рейтинг, иначе поздравление с юбилеем обгонит новость.
+            if post["channel"] not in cluster["sources"]:
+                cluster["score"] += post["relative"]
+                cluster["sources"].append(post["channel"])
             cluster["urls"] |= urls
+            cluster["entities"] |= entities
             # Представитель — самый популярный источник; если у него текст
             # короче, берём более полный вариант, чтобы модели было из чего
             # собрать предложение.
@@ -762,6 +798,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                     "channel": post["channel"],
                     "sources": [post["channel"]],
                     "urls": urls,
+                    "entities": entities,
                     "score": post["relative"],
                     "best_relative": post["relative"],
                     "age_hours": post["age_hours"],
