@@ -11,11 +11,13 @@ from .constants import (
     VIEWS_MIN_AGE_HOURS,
 )
 from .text import (
+    attach_link,
     canonical_urls,
     duplicate_reason,
     lead_sentence,
     lead_titles,
     story_entities,
+    story_link,
 )
 
 
@@ -46,6 +48,26 @@ def same_title_trailer(text_a: str, text_b: str) -> bool:
     if not (is_trailer_lead(text_a) and is_trailer_lead(text_b)):
         return False
     return bool(lead_titles(text_a) & lead_titles(text_b))
+
+
+def borrow_link(best: dict, posts: list[dict]) -> str:
+    """Текст представителя; если в нём нет ссылки — со ссылкой соседа.
+
+    Представителя выбирают по центральности, и им может оказаться
+    пересказ без ссылки («Тизер финального сезона „Эмили в Париже“»),
+    хотя у другого канала в той же истории есть ссылка на ролик.
+    Для трейлера предпочитаем ссылку на YouTube.
+    """
+    text = best["text"]
+    if story_link(text):
+        return text
+    links = [story_link(post["text"]) for post in posts if post is not best]
+    links = [url for url in links if url]
+    if not links:
+        return text
+    if is_trailer_lead(text):
+        links.sort(key=lambda url: "youtu" not in url)
+    return attach_link(text, links[0])
 
 
 def cluster_stories(posts: list[dict]) -> list[dict]:
@@ -110,7 +132,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                 len(post["text"]),
             ),
         )
-        cluster["text"] = best["text"]
+        cluster["text"] = borrow_link(best, cluster["posts"])
         cluster["channel"] = best["channel"]
         cluster["age_hours"] = best["age_hours"]
     return clusters

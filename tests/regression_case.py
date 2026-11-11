@@ -32,7 +32,10 @@ PREFIX_CHARS = 80
 
 
 def news_key(text: str) -> str:
-    text = re.sub(r"\s+", " ", str(text)).strip().lower()
+    # Ссылки не учитываем: бот может вставить в текст ссылку соседнего
+    # пересказа, а новость от этого другой не становится.
+    text = re.sub(r"\s*\(https?://[^)\s]+\)", "", str(text))
+    text = re.sub(r"\s+", " ", text).strip().lower()
     return text[:PREFIX_CHARS]
 
 

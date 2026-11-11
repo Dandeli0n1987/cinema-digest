@@ -28,8 +28,11 @@ from .people import (
     name_with_role,
 )
 from .text import (
+    TRAILER_WORD_RE,
     URL_RE,
     canonical_url,
+    quote_key,
+    stem_token,
     sentence_ends,
     visible_length,
 )
@@ -54,7 +57,51 @@ def shorten_news_text(text: str, limit: int = 320) -> str:
 
 
 # Ссылка в тексте новости после разбора канала: «слово (https://...)».
-INLINE_LINK_RE = re.compile(r"([^\s()]+)\s*\((https?://[^\s)]+)\)")
+# Название в «ёлочках» целиком тоже может быть подписью ссылки.
+# Название из двух латинских слов («Rotten Tomatoes») — тоже целиком.
+INLINE_LINK_RE = re.compile(
+    r"(«[^»]+»|[A-Z][A-Za-z0-9&.-]*\s+[A-Z][A-Za-z0-9&.-]*|[^\s()]+)\s*\((https?://[^\s)]+)\)"
+)
+ANCHOR_WORD_RE = re.compile(r"[\wЁё-]+|«[^»]+»")
+
+
+def ensure_news_link(sentence: str, source: str) -> str:
+    """Готовая строка новости (HTML) обязательно со ссылкой, если она есть в источнике.
+
+    Модель иногда выбрасывает ссылку, а запасной вариант берёт только первое
+    предложение. Тогда привязываем ссылку источника к слову строки: к той же
+    подписи, что в источнике («тизер», «Rotten Tomatoes»), иначе к слову
+    «тизер/трейлер», иначе к первому названию в «ёлочках».
+    """
+    if "<a " in sentence:
+        return sentence
+    found = [(label, url) for label, url in INLINE_LINK_RE.findall(source) if canonical_url(url)]
+    if not found:
+        return sentence
+    label, url = found[0]
+    label_key = quote_key(label) if label.startswith("«") else stem_token(label.lower())
+
+    def same_as_label(token: str) -> bool:
+        if token.startswith("«"):
+            return bool(label_key) and quote_key(token) == label_key
+        return len(label_key) >= 3 and stem_token(token.lower()) == label_key
+
+    tokens = list(ANCHOR_WORD_RE.finditer(sentence))
+    phrase = None
+    if " " in label and not label.startswith("«"):
+        phrase = re.search(re.escape(html.escape(label)), sentence, re.IGNORECASE)
+    match = (
+        phrase
+        or next((t for t in tokens if same_as_label(t.group(0))), None)
+        or next((t for t in tokens if TRAILER_WORD_RE.fullmatch(t.group(0))), None)
+        or next((t for t in tokens if t.group(0).startswith("«")), None)
+    )
+    if not match:
+        LOG.info("Ссылку источника не к чему привязать: %s", sentence[:80])
+        return sentence
+    start, end = match.span()
+    href = html.escape(html.unescape(url), quote=True)
+    return f'{sentence[:start]}<a href="{href}">{sentence[start:end]}</a>{sentence[end:]}'
 
 
 def fallback_news_sentence(text: str) -> str:
@@ -117,7 +164,7 @@ def build_fallback_digest(now: dt.datetime, celebrities, selected_news, premiere
     """Пост без модели: из каждой новости берётся первое предложение."""
     return build_digest(
         now,
-        [fallback_news_sentence(news) for news in selected_news],
+        [ensure_news_link(fallback_news_sentence(news), news) for news in selected_news],
         celebrities,
         premieres,
     )
@@ -256,7 +303,7 @@ def parse_llm_news(text: str, sources: list[str]) -> tuple[list[str] | None, lis
         if problems:
             reasons.append(f"новость {number}: " + "; ".join(problems))
         else:
-            result.append(sentence)
+            result.append(ensure_news_link(sentence, source))
     return (None, reasons) if reasons else (result, [])
 
 

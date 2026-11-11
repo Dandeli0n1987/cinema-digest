@@ -267,6 +267,52 @@ class ForecastAndMergeTest(unittest.TestCase):
         self.assertIn(baron, picked)
 
 
+class LinksTest(unittest.TestCase):
+    """Ссылки не теряются: ни при выборе пересказа, ни у модели, ни в запасном варианте."""
+
+    def post(self, text, channel, relative=1.0):
+        return {"text": text, "channel": channel, "relative": relative, "adjusted": relative,
+                "views": 1000, "age_hours": 5.0}
+
+    def test_representative_borrows_link(self):
+        posts = [
+            self.post("Тизер финального сезона сериала «Эмили в Париже».", "qw", 1.2),
+            self.post("Тизер (https://www.youtube.com/watch?v=abc) финала «Эмили в Париже». "
+                      "Шестой сезон стартует 24 декабря.", "kp", 1.0),
+        ]
+        cluster = m.cluster_stories(posts)[0]
+        self.assertIn("Тизер (https://www.youtube.com/watch?v=abc) финального", cluster["text"])
+
+    def test_attach_link_after_title_when_no_trailer_word(self):
+        text = m.attach_link("Сериал «Фонари» продлили на второй сезон.", "https://variety.com/x")
+        self.assertEqual(text, "Сериал «Фонари» (https://variety.com/x) продлили на второй сезон.")
+
+    def test_model_dropped_link_is_restored(self):
+        source = "Для «Оружейного барона 2» выпустили новый тизер (https://www.youtube.com/watch?v=3H)."
+        line = m.ensure_news_link("Вышел новый тизер «Оружейного барона 2».", source)
+        self.assertEqual(
+            line, 'Вышел новый <a href="https://www.youtube.com/watch?v=3H">тизер</a> «Оружейного барона 2».'
+        )
+
+    def test_link_kept_when_model_set_it(self):
+        line = 'Вышел <a href="https://youtu.be/x">тизер</a>.'
+        self.assertEqual(m.ensure_news_link(line, "Вышел тизер (https://youtu.be/x)."), line)
+
+    def test_no_link_in_source_no_change(self):
+        self.assertEqual(m.ensure_news_link("Вышел тизер.", "Вышел тизер."), "Вышел тизер.")
+
+    def test_two_word_label_kept_whole(self):
+        source = "Фильм получил 53% на Rotten Tomatoes (https://rt.com/m/x)."
+        self.assertIn('<a href="https://rt.com/m/x">Rotten Tomatoes</a>', m.fallback_news_sentence(source))
+        line = m.ensure_news_link("Фильм провалился на Rotten Tomatoes.", source)
+        self.assertIn('<a href="https://rt.com/m/x">Rotten Tomatoes</a>', line)
+
+    def test_title_label_matched_in_any_case(self):
+        source = "Критики разгромили «Как ограбить банк» (https://rt.com/m/x): 53%."
+        line = m.ensure_news_link("Фильм «Как ограбить банк» получил низкие оценки.", source)
+        self.assertIn('<a href="https://rt.com/m/x">«Как ограбить банк»</a>', line)
+
+
 class AlreadyPostedTest(unittest.TestCase):
     """Защита от дубля: state.json, а если он потерялся — сам канал."""
 
@@ -350,7 +396,11 @@ class GenerationTest(unittest.TestCase):
         with mock.patch.object(compose_mod, "call_gemini", return_value=None):
             post = m.generate_digest_text(cfg, NOW, self.PEOPLE, self.SOURCES, [])
         self.assertIn("— Новостной дайджест:", post)
-        self.assertIn("Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов.", post)
+        # Ссылка была во втором предложении — она не теряется, а привязывается к названию.
+        self.assertIn(
+            'Warner Bros. отменила сиквел <a href="https://variety.com/x">«Бэтмена»</a> за 200 млн долларов.',
+            post,
+        )
         self.assertIn("Леонардо ДиКаприо", post)
 
     def test_repair_then_success(self):

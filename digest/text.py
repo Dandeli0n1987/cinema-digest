@@ -237,6 +237,37 @@ def canonical_url(url: str) -> str:
     return f"{host}{path}"
 
 
+# Слово, к которому естественно привязать ссылку на ролик.
+TRAILER_WORD_RE = re.compile(r"(?:тизер|трейлер)\w*", re.IGNORECASE)
+TITLE_RE = re.compile(r"«[^»]{2,}»")
+
+
+def story_link(text: str) -> str | None:
+    """Первая ссылка, которая опознаёт материал (не подпись канала)."""
+    for url in URL_RE.findall(text):
+        url = url.rstrip(".,;:!?)]}\"'»")
+        if canonical_url(url):
+            return url
+    return None
+
+
+def attach_link(text: str, url: str) -> str:
+    """Вставляет «(url)» в первое предложение: после «тизер/трейлер»,
+    иначе после названия в «ёлочках», иначе в конец предложения.
+
+    Так ссылка из соседнего пересказа той же истории попадает в текст
+    в том же виде, в каком её оставляет разбор канала: «слово (URL)».
+    """
+    end = next(sentence_ends(text), None) or len(text)
+    head = text[:end]
+    match = TRAILER_WORD_RE.search(head) or TITLE_RE.search(head)
+    if match:
+        cut = match.end()
+    else:
+        cut = len(head.rstrip(".!?…»\" "))
+    return f"{text[:cut]} ({url}){text[cut:]}"
+
+
 def canonical_urls(text: str) -> set[str]:
     return {
         key
