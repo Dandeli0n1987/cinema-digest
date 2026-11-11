@@ -35,6 +35,30 @@ def news_key(text: str) -> str:
     return text[:PREFIX_CHARS]
 
 
+def same_news(actual: str, expected: str) -> bool:
+    """Та же новость: начала текстов совпадают (эталон можно записать короче)."""
+    a, e = news_key(actual), news_key(expected)
+    return bool(a and e) and (a.startswith(e) or e.startswith(a))
+
+
+def compare(actual: list[str], expected: list) -> tuple[list[str], list[str]]:
+    """Сравнивает выбор с эталоном без учёта порядка.
+
+    Пункт эталона — строка или список допустимых вариантов (одна история
+    из разных каналов). Возвращает (чего не хватает, что лишнее).
+    """
+    left = list(actual)
+    missing: list[str] = []
+    for item in expected:
+        options = item if isinstance(item, list) else [item]
+        hit = next((a for a in left if any(same_news(a, o) for o in options)), None)
+        if hit is None:
+            missing.append(" | ".join(options))
+        else:
+            left.remove(hit)
+    return missing, left
+
+
 def make_cfg(meta: dict) -> m.Config:
     return m.Config(
         tg_token="", tg_chat_id="", gemini_key="", tmdb_key="",

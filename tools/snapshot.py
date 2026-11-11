@@ -115,12 +115,15 @@ def update_all() -> int:
     for case_dir in rc.case_dirs():
         expected = rc.load_expected(case_dir)["selected"]
         actual = rc.run_case(case_dir)
-        if [rc.news_key(x) for x in actual] == [rc.news_key(x) for x in expected]:
-            print(f"= {case_dir.name}: без изменений")
+        missing, extra = rc.compare(actual, expected)
+        if not missing and not extra:
+            print(f"= {case_dir.name}: совпадает с эталоном")
             continue
         changed += 1
         print(f"~ {case_dir.name}: выбор изменился")
-        print("  было:\n    " + "\n    ".join(item[:140] for item in expected))
+        print("  было:\n    " + "\n    ".join(
+            (" | ".join(item) if isinstance(item, list) else item)[:140] for item in expected
+        ))
         print("  стало:\n    " + "\n    ".join(item[:140] for item in actual))
         write_expected(case_dir, actual)
     print(f"\nИзменено снимков: {changed}. Проверьте глазами перед коммитом.")
