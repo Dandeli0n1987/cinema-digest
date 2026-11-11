@@ -944,6 +944,15 @@ SIGNIFICANCE_MINOR = tuple(
 )
 STILL_RE = re.compile(r"\b(?:кадр|постер|фото)\b", re.IGNORECASE)
 
+# Тема как множитель рейтинга. Порядок важен: мажор выше трейлера, трейлер
+# выше нейтрального, минор — последний. Минор при этом ещё и отдельный класс
+# при отборе (см. cluster_sort_key), иначе вирусный кастинг обгоняет трейлер.
+MAJOR_THEME = 1.6
+TRAILER_THEME = 1.4
+TRAILER_DIRECTOR_THEME = 1.6
+NEUTRAL_THEME = 1.0
+MINOR_THEME = 0.65
+
 # Одна подборка не должна состоять из двух новостей об одной вселенной.
 FRANCHISE_PATTERNS = (
     (
@@ -995,12 +1004,12 @@ def significance_factor(text: str) -> float:
     """
     lead = lead_sentence(text)
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
-        return 1.6
+        return MAJOR_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
-        return 1.6 if DIRECTOR_RE.search(lead) else 1.4
+        return TRAILER_DIRECTOR_THEME if DIRECTOR_RE.search(lead) else TRAILER_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
-        return 0.65
-    return 1.0
+        return MINOR_THEME
+    return NEUTRAL_THEME
 
 
 def post_value(post: dict) -> tuple[int, int, int]:
@@ -1038,9 +1047,26 @@ def cluster_weight(cluster: dict) -> float:
     )
 
 
+def cluster_sort_key(cluster: dict) -> tuple[bool, float]:
+    """Ключ отбора: минорные темы идут после всех остальных.
+
+    Формула веса не меняется (рейтинг × тема × подтверждение), но одной
+    формулы не хватало: кастинг с большими просмотрами перебивал трейлер,
+    который редакция считает полезнее. Поэтому минор (кастинг, интервью,
+    мнения, ремейки) — отдельный класс, и он попадает в пост только когда
+    более значимых историй на слоты не хватает. Внутри класса порядок
+    по-прежнему решает вес, так что отмена или увольнение остаются выше
+    трейлера, а трейлер — выше нейтральной новости.
+    """
+    theme = cluster.get("theme")
+    if theme is None:
+        theme = significance_factor(cluster["text"])
+    return theme > MINOR_THEME, cluster_weight(cluster)
+
+
 def select_top_clusters(clusters: list[dict], limit: int) -> list[dict]:
     """Берёт самые значимые истории с лимитами на канал и франшизу."""
-    clusters = sorted(clusters, key=cluster_weight, reverse=True)
+    clusters = sorted(clusters, key=cluster_sort_key, reverse=True)
     selected: list[dict] = []
     per_channel: dict[str, int] = {}
     used_franchises: set[str] = set()
@@ -1702,9 +1728,11 @@ def get_top_channel_news(
 
     for index, cluster in enumerate(clusters[: max(limit * 3, limit)], 1):
         LOG.info(
-            "Кластер №%s: %s источник(ов) (%s), рейтинг %.2f × тема %.2f = вес %.2f: %s",
+            "Кластер №%s: %s источник(ов) (%s), рейтинг %.2f × тема %.2f%s = вес %.2f: %s",
             index, len(cluster["sources"]), ", ".join(cluster["sources"]),
-            cluster["score"], cluster["theme"], cluster["weight"],
+            cluster["score"], cluster["theme"],
+            " (минор, идёт после остальных)" if cluster["theme"] <= MINOR_THEME else "",
+            cluster["weight"],
             cluster["text"][:110],
         )
 
@@ -3388,6 +3416,7 @@ def main(argv=None) -> int:
         "(RSS — фиксированный %s), одна история из нескольких источников — один пункт, "
         "вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 с известным режиссёром, "
         "кастинг/ремейк/интервью 0.65) × подтверждение источников, "
+        "минорная тема идёт после остальных тем, "
         "не больше одной новости на франшизу, повторы прошлого кинодня исключаются; "
         "каналы: %s; RSS: %s",
         cfg.news_max_age_hours,
