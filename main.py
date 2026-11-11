@@ -757,9 +757,10 @@ def story_entities(text: str) -> set[str]:
 def cluster_stories(posts: list[dict]) -> list[dict]:
     """Склеивает пересказы одной новости в кластеры.
 
-    Посты должны быть отсортированы по рейтингу: первый в кластере становится
-    представителем. Рейтинг кластера — сумма рейтингов всех источников, поэтому
-    новость, которую подхватили несколько каналов, поднимается выше.
+    Посты должны быть отсортированы по рейтингу: от этого зависит порядок
+    кластеров. Рейтинг кластера — сумма рейтингов разных источников, поэтому
+    новость, которую подхватили несколько каналов, поднимается выше. Внутри
+    кластера представителем становится самый «центральный» пересказ.
     """
     clusters: list[dict] = []
     for post in posts:
@@ -780,16 +781,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                 cluster["sources"].append(post["channel"])
             cluster["urls"] |= urls
             cluster["entities"] |= entities
-            # Представитель — самый популярный источник; если у него текст
-            # короче, берём более полный вариант, чтобы модели было из чего
-            # собрать предложение.
-            if len(post["text"]) > len(cluster["text"]) and (
-                post["relative"] >= cluster["best_relative"]
-            ):
-                cluster["text"] = post["text"]
-                cluster["channel"] = post["channel"]
-                cluster["best_relative"] = post["relative"]
-                cluster["age_hours"] = post["age_hours"]
+            cluster["posts"].append(post)
             break
         else:
             clusters.append(
@@ -799,11 +791,32 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                     "sources": [post["channel"]],
                     "urls": urls,
                     "entities": entities,
+                    "posts": [post],
                     "score": post["relative"],
-                    "best_relative": post["relative"],
                     "age_hours": post["age_hours"],
                 }
             )
+
+    # Представитель — не самый популярный пересказ, а самый «центральный»:
+    # в нём больше имён, которые встречаются и в других постах кластера.
+    # Иначе сага про увольнение Ганна могла бы выйти строкой «Эллисон вёл
+    # переговоры», хотя событие — само увольнение.
+    for cluster in clusters:
+        frequency: dict[str, int] = {}
+        for post in cluster["posts"]:
+            for entity in story_entities(post["text"]):
+                frequency[entity] = frequency.get(entity, 0) + 1
+        best = max(
+            cluster["posts"],
+            key=lambda post: (
+                sum(frequency[entity] for entity in story_entities(post["text"])),
+                post["relative"],
+                len(post["text"]),
+            ),
+        )
+        cluster["text"] = best["text"]
+        cluster["channel"] = best["channel"]
+        cluster["age_hours"] = best["age_hours"]
     return clusters
 
 
@@ -1255,9 +1268,10 @@ def get_top_channel_news(cfg: Config, exclude_news, limit: int = 6) -> list[str]
     просмотры / медиана просмотров этого канала. У RSS просмотров нет, поэтому
     им назначается фиксированный средний рейтинг.
 
-    Пересказы одной новости из разных источников склеиваются в кластер, а его
-    рейтинг — сумма рейтингов источников: популярная история поднимается наверх,
-    но в пост попадает одним пунктом.
+    Пересказы одной новости из разных источников склеиваются в кластер (по ссылке,
+    общим словам или совпадению имён), а его рейтинг — сумма рейтингов разных
+    источников: популярная история поднимается наверх, но в пост попадает одним
+    пунктом.
     """
     now_utc = dt.datetime.now(dt.timezone.utc)
     cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
