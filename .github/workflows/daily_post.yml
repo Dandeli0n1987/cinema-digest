@@ -3,13 +3,15 @@ name: Daily Cinema Digest
 # 07:00 UTC = 10:00 МСК. Второй запуск — страховка:
 # если первый потеряется в очереди GitHub, второй подхватит,
 # а state.json не даст опубликовать дайджест дважды.
-# Воскресенье 16:00 UTC = 19:00 МСК — рубрика «Главное за неделю»
-# (то же расписание '0 16 * * 0' проверяется ниже в WEEKLY).
+# Расписание GitHub на бесплатном тарифе опаздывает на 7–10 часов, поэтому
+# вовремя пост публикует внешний cron через workflow_dispatch, а эти запуски —
+# только запасные (опоздавший запуск видит «уже опубликован» и выходит).
+# «Главное за неделю» запускает только внешний cron (inputs.weekly=true):
+# запасной запуск с опозданием пришёл бы в понедельник ночью.
 on:
   schedule:
     - cron: '0 7 * * *'
     - cron: '20 7 * * *'
-    - cron: '0 16 * * 0'
   workflow_dispatch:
     inputs:
       force:
@@ -56,7 +58,7 @@ jobs:
       HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
       FORCE: ${{ github.event.inputs.force || 'false' }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-      WEEKLY: ${{ github.event.schedule == '0 16 * * 0' || github.event.inputs.weekly == 'true' }}
+      WEEKLY: ${{ github.event.inputs.weekly || 'false' }}
       STATE_FILE: state.json
       TZ: Europe/Moscow
       # Необязательные настройки отбора (Settings → Variables → Actions):

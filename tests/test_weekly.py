@@ -101,6 +101,12 @@ class SelectTest(unittest.TestCase):
     def test_once_per_week(self):
         self.assertTrue(weekly.weekly_already_posted({"weekly_post_date": "2026-11-15"}, SUNDAY))
         self.assertFalse(weekly.weekly_already_posted({}, SUNDAY))
+        # запуск, опоздавший на понедельник, не выпускает рубрику второй раз
+        monday = SUNDAY + dt.timedelta(days=1)
+        self.assertTrue(weekly.weekly_already_posted({"weekly_post_date": "2026-11-15"}, monday))
+        # а через неделю — новый выпуск
+        self.assertFalse(weekly.weekly_already_posted({"weekly_post_date": "2026-11-08"}, SUNDAY))
+        self.assertFalse(weekly.weekly_already_posted({"weekly_post_date": "мусор"}, SUNDAY))
 
 
 if __name__ == "__main__":

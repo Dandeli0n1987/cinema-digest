@@ -145,4 +145,14 @@ def build_weekly_post(today: dt.date, items: list[dict]) -> str:
 
 
 def weekly_already_posted(state: dict, today: dt.date) -> bool:
-    return state.get("weekly_post_date") == today.isoformat()
+    """Рубрика уже выходила на этой неделе (за последние 6 дней)?
+
+    Сравнение только с сегодняшней датой пропустило бы повтор, если запуск
+    пришёл с опозданием на следующий день.
+    """
+    raw = state.get("weekly_post_date")
+    try:
+        last = dt.date.fromisoformat(raw) if raw else None
+    except ValueError:
+        return False
+    return last is not None and 0 <= (today - last).days <= 6
