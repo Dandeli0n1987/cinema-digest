@@ -469,6 +469,9 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
             "relative": RSS_RELATIVE_SCORE,
             "age_hours": age_hours,
             "channel": name,
+            # Адрес статьи: в тексте RSS-новости ссылки нет, и без него
+            # история из одних RSS-пересказов выходила в пост без ссылки.
+            "link": item["link"] if item["link"].startswith("http") else "",
         }
 
         duplicate_index = None

@@ -31,13 +31,20 @@ class ArchiveTest(unittest.TestCase):
 
     def test_record_fields(self):
         rec = self.record()
-        self.assertEqual(rec["url"], "https://t.me/vestnikkino/321")
+        # бот пишет в чат «1», а не в канал — номер сообщения к каналу не относится
+        self.assertIsNone(rec["url"])
+        self.assertEqual(rec["message_id"], 321)
         self.assertEqual(rec["published_at"], "2026-11-12T07:00:00+00:00")
         self.assertEqual(rec["news"][0], {"from": "бот", "text": "прислали боту"})
         self.assertEqual(rec["news"][1]["sources"], ["kp", "qw"])
         self.assertEqual(rec["news"][1]["weight"], 2.787)
         self.assertEqual(rec["celebrities"], [{"name": "Энн Хэтэуэй", "age": 44, "movies": "«Интерстеллар»"}])
         self.assertEqual(rec["premieres"], [{"title": "Фильм", "kind": "фильм"}])
+
+    def test_url_when_posting_to_channel(self):
+        cfg = make_cfg(tg_chat_id="@VestnikKino")
+        self.assertEqual(archive.channel_post_url(cfg, 789), "https://t.me/vestnikkino/789")
+        self.assertIsNone(archive.channel_post_url(make_cfg(tg_chat_id="-100123"), 789))
 
     def test_no_message_id_no_url(self):
         self.assertIsNone(self.record(message_id=None)["url"])

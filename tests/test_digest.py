@@ -285,6 +285,29 @@ class LinksTest(unittest.TestCase):
         return {"text": text, "channel": channel, "relative": relative, "adjusted": relative,
                 "views": 1000, "age_hours": 5.0}
 
+    def test_rss_only_story_gets_article_link(self):
+        """12.11: «Как приручить лису» из intermedia и film.ru вышла без ссылки."""
+        a = self.post("Основной трейлер «Как приручить лису-2». Okko выпустил трейлер второго сезона.",
+                      "film.ru", 1.0)
+        a["link"] = "https://www.film.ru/news/lisa-2"
+        b = self.post("Okko показал трейлер второго сезона «Как приручить лису».", "intermedia.ru", 1.0)
+        b["link"] = "https://www.intermedia.ru/news/123"
+        text = m.borrow_link(a, [a, b])
+        self.assertIn("трейлер (https://www.film.ru/news/lisa-2)", text)
+
+    def test_trailer_prefers_youtube_over_article(self):
+        """«Эмили в Париже»: статья film.ru есть, но ролик на YouTube у Кинопоиска важнее."""
+        a = self.post("Первый трейлер финальной «Эмили в Париже». Netflix показал тизер.", "film.ru")
+        a["link"] = "https://www.film.ru/news/emily"
+        b = self.post("Тизер (https://www.youtube.com/watch?v=-t8LxYQrj70) финала «Эмили в Париже».",
+                      "kinopoisk_soon")
+        self.assertIn("(https://www.youtube.com/watch?v=-t8LxYQrj70)", m.borrow_link(a, [a, b]))
+
+    def test_telegram_link_field_ignored(self):
+        a = self.post("Вышел трейлер «Икс».", "rss")
+        a["link"] = "https://t.me/+invite"
+        self.assertEqual(m.borrow_link(a, [a]), "Вышел трейлер «Икс».")
+
     def test_representative_borrows_link(self):
         posts = [
             self.post("Тизер финального сезона сериала «Эмили в Париже».", "qw", 1.2),

@@ -12,6 +12,7 @@ from .constants import (
 )
 from .text import (
     attach_link,
+    canonical_url,
     canonical_urls,
     duplicate_reason,
     lead_sentence,
@@ -61,11 +62,21 @@ def borrow_link(best: dict, posts: list[dict]) -> str:
     text = best["text"]
     if story_link(text):
         return text
-    links = [story_link(post["text"]) for post in posts if post is not best]
+
+    def article_link(post: dict) -> str | None:
+        link = post.get("link") or ""
+        return link if canonical_url(link) else None
+
+    # Сначала адрес статьи самого представителя (RSS): текст взят оттуда.
+    # Потом ссылки из текстов соседей, потом адреса их статей.
+    links = [article_link(best)]
+    links += [story_link(post["text"]) for post in posts if post is not best]
+    links += [article_link(post) for post in posts if post is not best]
     links = [url for url in links if url]
     if not links:
         return text
     if is_trailer_lead(text):
+        # Для трейлера ролик важнее статьи о нём (сортировка устойчивая).
         links.sort(key=lambda url: "youtu" not in url)
     return attach_link(text, links[0])
 

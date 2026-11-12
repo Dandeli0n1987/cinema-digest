@@ -22,11 +22,19 @@ def archive_path() -> Path:
 
 
 def channel_post_url(cfg: Config, message_id: int | None) -> str | None:
-    """https://t.me/s/vestnikkino → https://t.me/vestnikkino/<id>."""
+    """Ссылка на пост в канале — только если бот публикует прямо в этот канал.
+
+    message_id — номер сообщения в чате TELEGRAM_CHAT_ID. Если это не канал
+    дайджеста (например, чат, откуда пост потом публикуют вручную), номер
+    к каналу отношения не имеет: t.me/vestnikkino/53 вёл бы на чужой пост.
+    """
     if not message_id:
         return None
     match = re.search(r"t\.me/(?:s/)?([A-Za-z0-9_]+)", cfg.digest_url or "")
-    return f"https://t.me/{match.group(1)}/{message_id}" if match else None
+    chat = (cfg.tg_chat_id or "").strip().lstrip("@").lower()
+    if not match or chat != match.group(1).lower():
+        return None
+    return f"https://t.me/{match.group(1)}/{message_id}"
 
 
 def build_record(
