@@ -5,6 +5,7 @@
     python main.py            # обычный запуск
     python main.py --dry-run  # собрать и показать текст, ничего не публикуя
     python main.py --force    # опубликовать, даже если сегодня уже публиковали
+    python main.py --weekly   # рубрика «Главное за неделю» из архива постов
 
 Обязательные переменные окружения:
     TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, GEMINI_API_KEY, TMDB_API_KEY
@@ -12,6 +13,7 @@
 Необязательные:
     TELEGRAM_ADMIN_CHAT_ID  — куда присылать алерты (workflow) и сводку здоровья по понедельникам
     SNAPSHOT_DIR            — сохранить сюда снимок источников запуска (для регрессионных тестов)
+    WEEKLY                  — 'true' вместо дневного дайджеста публикует «Главное за неделю»
     ALLOWED_USER_IDS        — ID пользователей, чьи сообщения считаются новостями
                               (в чате публикации и в личке боту)
     CHANNEL_URLS            — каналы-источники через запятую (имя, @имя или ссылка)
@@ -46,6 +48,7 @@ from digest.compose import *  # noqa: F401,F403
 from digest.state import *  # noqa: F401,F403
 from digest.publish import *  # noqa: F401,F403
 from digest.archive import *  # noqa: F401,F403
+from digest.weekly import *  # noqa: F401,F403
 from digest.health import *  # noqa: F401,F403
 from digest.recorder import *  # noqa: F401,F403
 
@@ -89,6 +92,13 @@ from digest.archive import (
     build_record,
     load_archive,
 )
+from digest.weekly import (
+    WEEKLY_MIN_NEWS,
+    build_weekly_post,
+    select_weekly,
+    weekly_already_posted,
+    weekly_candidates,
+)
 from digest.health import (
     HealthCollector,
     add_record,
@@ -111,11 +121,46 @@ from digest.text import (
 )
 
 
+def run_weekly(cfg, today: dt.date) -> int:
+    """«Главное за неделю»: лучшие новости дневных постов за 7 дней из архива."""
+    state = load_state(cfg)
+    if not cfg.force and weekly_already_posted(state, today):
+        LOG.info("«Главное за неделю» за %s уже опубликовано, выходим", today)
+        return 0
+
+    posts = load_archive()
+    items = select_weekly(posts, today)
+    LOG.info(
+        "Неделя: в архиве постов %s, кандидатов за 7 дней %s, выбрано %s",
+        len(posts), len(weekly_candidates(posts, today)), len(items),
+    )
+    for index, item in enumerate(items, 1):
+        LOG.info("Неделя №%s [%s, вес %.2f]: %s", index, item["date"], item["weight"], item["text"][:110])
+    if len(items) < WEEKLY_MIN_NEWS:
+        LOG.warning("Неделя: новостей меньше %s — рубрику не публикуем", WEEKLY_MIN_NEWS)
+        return 0
+
+    text = build_weekly_post(today, items)
+    if cfg.dry_run:
+        LOG.info("DRY RUN, «Главное за неделю» не опубликовано. Текст:\n%s", text)
+        return 0
+
+    send_to_telegram(cfg, text, None)
+    state = load_state(cfg)
+    state["weekly_post_date"] = today.isoformat()
+    save_state(cfg, state)
+    LOG.info("«Главное за неделю» опубликовано")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Ежедневный кино-дайджест")
     parser.add_argument("--dry-run", action="store_true", help="не публиковать")
     parser.add_argument(
         "--force", action="store_true", help="публиковать, даже если сегодня уже было"
+    )
+    parser.add_argument(
+        "--weekly", action="store_true", help="«Главное за неделю» вместо дневного дайджеста"
     )
     args = parser.parse_args(argv)
 
@@ -128,6 +173,9 @@ def main(argv=None) -> int:
     now = get_msk_now()
     now_utc = now.astimezone(dt.timezone.utc)
     today = now.date()
+
+    if args.weekly or os.getenv("WEEKLY", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return run_weekly(cfg, today)
 
     health = HealthCollector()
     LOG.addHandler(health)

@@ -1,0 +1,148 @@
+"""Рубрика «Главное за неделю»: лучшие новости дневных дайджестов за 7 дней.
+
+Новости берутся из архива (archive.jsonl) уже в опубликованном виде: строки
+дневных постов прошли проверку модели и содержат ссылки, поэтому заново
+переписывать их не нужно. Отбор — по весу новости (рейтинг × тема), без
+повторов одной истории и не больше одной новости на франшизу.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import html
+import re
+
+from .constants import LOG, MONTHS_RU
+from .ranking import significance_factor, story_franchise
+from .text import repeat_reason
+
+WEEKLY_NEWS = 5
+WEEKLY_MIN_NEWS = 3
+# У записей, заполненных из канала задним числом, веса нет — берём хотя бы
+# вес темы из той же формулы (увольнение 1.6, трейлер 1.4, мелочь 0.5),
+# а внутри поста первые пункты чуть важнее.
+
+LINK_RE = re.compile(r'<a\s[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.IGNORECASE | re.DOTALL)
+TAG_RE = re.compile(r"<[^>]+>")
+
+
+def clean_line(raw: str) -> str:
+    """Строка новости в безопасный HTML: только ссылки, без эмодзи-тегов и разметки канала."""
+    links: list[str] = []
+
+    def stash(match: re.Match) -> str:
+        label = TAG_RE.sub("", match.group(2)).strip()
+        links.append(f'<a href="{html.escape(html.unescape(match.group(1)), quote=True)}">{label}</a>')
+        return f"\x00{len(links) - 1}\x00"
+
+    text = LINK_RE.sub(stash, raw)
+    text = TAG_RE.sub("", text)
+    text = re.sub(r"\s+", " ", text).strip().lstrip("•·").strip()
+    text = re.sub(r"(?<!\.)\.\.$", ".", text)  # «24 декабря..» → «24 декабря.»
+    for index, link in enumerate(links):
+        text = text.replace(f"\x00{index}\x00", link)
+    return text
+
+
+def extract_news_lines(post_html: str) -> list[str]:
+    """Пункты блока «Новостной дайджест» из HTML поста (бота или веб-превью канала)."""
+    text = re.sub(r"<br\s*/?>", "\n", post_html or "", flags=re.IGNORECASE)
+    lines = text.split("\n")
+    out: list[str] = []
+    inside = False
+    for line in lines:
+        plain = html.unescape(TAG_RE.sub("", line)).strip()
+        if not inside:
+            inside = "новостной дайджест" in plain.lower()
+            continue
+        if not plain:
+            if out:
+                break
+            continue
+        if plain.startswith(("—", "–", "📰")):
+            break
+        if plain.startswith(("•", "·")):
+            cleaned = clean_line(line)
+            if cleaned:
+                out.append(cleaned)
+    return out
+
+
+def plain_text(line_html: str) -> str:
+    return html.unescape(TAG_RE.sub("", line_html)).strip()
+
+
+def week_range(today: dt.date) -> tuple[dt.date, dt.date]:
+    return today - dt.timedelta(days=6), today
+
+
+def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
+    since, until = week_range(today)
+    candidates = []
+    for post in posts:
+        date = post.get("date", "")
+        if not (since.isoformat() <= date <= until.isoformat()):
+            continue
+        lines = extract_news_lines(post.get("text", ""))
+        news = post.get("news") or []
+        for index, line in enumerate(lines):
+            item = news[index] if index < len(news) and len(news) == len(lines) else {}
+            weight = item.get("weight")
+            text = item.get("text") or plain_text(line)
+            candidates.append(
+                {
+                    "line": line,
+                    "text": text,
+                    "weight": float(weight) if weight else significance_factor(text) - 0.01 * index,
+                    "sources": item.get("sources") or [],
+                    "date": date,
+                    "url": post.get("url"),
+                }
+            )
+    return candidates
+
+
+def select_weekly(posts: list[dict], today: dt.date, count: int = WEEKLY_NEWS) -> list[dict]:
+    """Лучшие новости недели: по весу, без повторов истории и франшизы."""
+    candidates = sorted(
+        weekly_candidates(posts, today),
+        key=lambda item: (item["weight"], len(item["sources"]), item["date"]),
+        reverse=True,
+    )
+    chosen: list[dict] = []
+    franchises: set[str] = set()
+    for item in candidates:
+        if len(chosen) >= count:
+            break
+        reason = repeat_reason(item["text"], [picked["text"] for picked in chosen])
+        if reason:
+            LOG.info("Неделя: пропуск повтора (%s): %s", reason, item["text"][:80])
+            continue
+        franchise = story_franchise(item["text"])
+        if franchise and franchise in franchises:
+            LOG.info("Неделя: вторая новость франшизы %s: %s", franchise, item["text"][:80])
+            continue
+        if franchise:
+            franchises.add(franchise)
+        chosen.append(item)
+    return chosen
+
+
+def span_label(since: dt.date, until: dt.date) -> str:
+    if since.month == until.month:
+        return f"{since.day}–{until.day} {MONTHS_RU[until.month]}"
+    return f"{since.day} {MONTHS_RU[since.month]} – {until.day} {MONTHS_RU[until.month]}"
+
+
+def build_weekly_post(today: dt.date, items: list[dict]) -> str:
+    """Текст поста. Без слов «Кинодень» и «Новостной дайджест»: по ним бот
+    узнаёт дневной дайджест в канале, недельный пост не должен с ним путаться."""
+    since, until = week_range(today)
+    lines = [f"📅 Главное за неделю: {span_label(since, until)}", ""]
+    lines.extend(f"• <b>{item['line']}</b>" for item in items)
+    lines += ["", '📰 <a href="https://t.me/vestnikkino">Киновестник</a>']
+    return "\n".join(lines)
+
+
+def weekly_already_posted(state: dict, today: dt.date) -> bool:
+    return state.get("weekly_post_date") == today.isoformat()

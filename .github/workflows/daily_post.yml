@@ -3,10 +3,13 @@ name: Daily Cinema Digest
 # 07:00 UTC = 10:00 МСК. Второй запуск — страховка:
 # если первый потеряется в очереди GitHub, второй подхватит,
 # а state.json не даст опубликовать дайджест дважды.
+# Воскресенье 16:00 UTC = 19:00 МСК — рубрика «Главное за неделю»
+# (то же расписание '0 16 * * 0' проверяется ниже в WEEKLY).
 on:
   schedule:
     - cron: '0 7 * * *'
     - cron: '20 7 * * *'
+    - cron: '0 16 * * 0'
   workflow_dispatch:
     inputs:
       force:
@@ -21,6 +24,10 @@ on:
         description: 'RSS-ленты только для этого запуска (через запятую; пусто — из настроек)'
         type: string
         default: ''
+      weekly:
+        description: 'Вместо дневного дайджеста — «Главное за неделю»'
+        type: boolean
+        default: false
 
 # write — чтобы сохранять state.json в ветку state.
 permissions:
@@ -49,6 +56,7 @@ jobs:
       HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
       FORCE: ${{ github.event.inputs.force || 'false' }}
       DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+      WEEKLY: ${{ github.event.schedule == '0 16 * * 0' || github.event.inputs.weekly == 'true' }}
       STATE_FILE: state.json
       TZ: Europe/Moscow
       # Необязательные настройки отбора (Settings → Variables → Actions):

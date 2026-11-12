@@ -1,0 +1,107 @@
+"""Рубрика «Главное за неделю». Сеть не нужна."""
+
+import datetime as dt
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+
+from digest import weekly  # noqa: E402
+
+SUNDAY = dt.date(2026, 11, 15)
+
+
+def bot_post(date, lines, weights=None, sources=None):
+    """Пост в том виде, в каком бот пишет его в архив."""
+    weights = weights or [None] * len(lines)
+    body = "\n".join(f"• <b>{line}</b>" for line in lines)
+    return {
+        "date": date,
+        "url": f"https://t.me/vestnikkino/{date[-2:]}",
+        "text": f"🗓 Кинодень: {date}\n\n— Новостной дайджест:\n{body}\n\n— Именинники дня:\n• Кто-то (40 лет) - «Фильм»\n",
+        "news": [
+            {"from": "каналы", "text": line, "weight": weight, "sources": sources or ["a"]}
+            for line, weight in zip(lines, weights)
+        ],
+    }
+
+
+class ExtractTest(unittest.TestCase):
+    def test_bot_html(self):
+        post = bot_post("2026-11-12", ['Вышел <a href="https://youtu.be/x">тизер</a> «Икс».', "Студия закрылась."])
+        self.assertEqual(
+            weekly.extract_news_lines(post["text"]),
+            ['Вышел <a href="https://youtu.be/x">тизер</a> «Икс».', "Студия закрылась."],
+        )
+
+    def test_channel_html_is_cleaned(self):
+        raw = ('<tg-emoji emoji-id="1"><i class="emoji"><b>🗓</b></i></tg-emoji><u>Кинодень</u>: 4 апреля<br/><br/>'
+               '— Новостной дайджест:<br/>• <b>Вышел <a href="https://youtu.be/y" target="_blank">трейлер</a> «Игрек»..</b><br/>'
+               '<br/>— Именинники дня:<br/>• Кто-то (40 лет) - «Фильм»')
+        self.assertEqual(weekly.extract_news_lines(raw), ['Вышел <a href="https://youtu.be/y">трейлер</a> «Игрек».'])
+
+    def test_post_without_news(self):
+        self.assertEqual(weekly.extract_news_lines("🗓 Кинодень\n— Именинники дня:\n• Кто-то"), [])
+
+    def test_real_channel_page(self):
+        import backfill_archive as bf
+        page = (ROOT / "tests" / "regression" / "2026-11-12" / "t.me_s_vestnikkino.html").read_text(encoding="utf-8")
+        posts = [p for p in (bf.parse_post(b, "vestnikkino") for b in page.split("tgme_widget_message_wrap")[1:]) if p]
+        post = next(p for p in posts if p["date"] == "2026-11-11")
+        lines = weekly.extract_news_lines(post["text"])
+        self.assertEqual(len(lines), len(post["news"]))
+        self.assertIn('<a href="https://www.youtube.com/watch?v=', lines[0])
+        self.assertNotIn("emoji", " ".join(lines))
+
+
+class SelectTest(unittest.TestCase):
+    def test_window_weight_and_order(self):
+        posts = [
+            bot_post("2026-11-08", ["Старая новость вне окна."], [9.0]),
+            bot_post("2026-11-10", ["Вышел трейлер «Альфа».", "Актёр рассказал о съёмках «Беты»."], [2.5, 0.6]),
+            bot_post("2026-11-14", ["Студия отменила сериал «Гамма»."], [3.1]),
+        ]
+        items = weekly.select_weekly(posts, SUNDAY)
+        self.assertEqual([item["text"] for item in items],
+                         ["Студия отменила сериал «Гамма».", "Вышел трейлер «Альфа».",
+                          "Актёр рассказал о съёмках «Беты»."])
+
+    def test_repeat_story_and_franchise_skipped(self):
+        posts = [
+            bot_post("2026-11-10", ["Джеймса Ганна и Питера Сафрана уволили из DC Studios."], [3.0]),
+            bot_post("2026-11-11", ["Джеймс Ганн и Питер Сафран прокомментировали увольнение."], [2.9]),
+            bot_post("2026-11-12", ["Вышел трейлер «Супермена»."], [2.8]),
+            bot_post("2026-11-13", ["Вышел трейлер «Дельты»."], [1.0]),
+        ]
+        texts = [item["text"] for item in weekly.select_weekly(posts, SUNDAY)]
+        self.assertEqual(texts, ["Джеймса Ганна и Питера Сафрана уволили из DC Studios.", "Вышел трейлер «Дельты»."])
+
+    def test_backfilled_posts_use_theme_weight(self):
+        posts = [bot_post("2026-11-12", ["LEGO-набор по «Интерстеллару» в разработке.",
+                                         "Студия уволила главу DC."])]
+        for item in posts[0]["news"]:
+            item.pop("weight")
+        self.assertEqual(weekly.select_weekly(posts, SUNDAY)[0]["text"], "Студия уволила главу DC.")
+
+    def test_build_post(self):
+        items = [{"line": 'Вышел <a href="https://youtu.be/x">тизер</a>.'}]
+        text = weekly.build_weekly_post(SUNDAY, items)
+        self.assertTrue(text.startswith("📅 Главное за неделю: 9–15 ноября"))
+        self.assertIn('• <b>Вышел <a href="https://youtu.be/x">тизер</a>.</b>', text)
+        # по этим словам бот узнаёт дневной дайджест в канале
+        self.assertNotIn("Кинодень", text)
+        self.assertNotIn("Новостной дайджест", text)
+
+    def test_span_across_months(self):
+        self.assertEqual(weekly.span_label(dt.date(2026, 11, 27), dt.date(2026, 12, 3)), "27 ноября – 3 декабря")
+
+    def test_once_per_week(self):
+        self.assertTrue(weekly.weekly_already_posted({"weekly_post_date": "2026-11-15"}, SUNDAY))
+        self.assertFalse(weekly.weekly_already_posted({}, SUNDAY))
+
+
+if __name__ == "__main__":
+    unittest.main()
