@@ -36,7 +36,10 @@ from .http import (
 from .ranking import (
     age_adjusted_views,
     cluster_stories,
+    NEUTRAL_THEME,
+    TRAILER_THEME,
     cluster_weight,
+    is_repeat_trailer,
     post_value,
     select_top_clusters,
     significance_factor,
@@ -644,6 +647,13 @@ def get_top_channel_news(
     clusters = cluster_stories(filtered)
     for cluster in clusters:
         cluster["theme"] = significance_factor(cluster["text"])
+        # Не первый ролик: достаточно, чтобы это сказал хоть один пересказ
+        # (12.11: intermedia — «в трейлере», kg-portal — «второй тизер»).
+        if cluster["theme"] == TRAILER_THEME and any(
+            is_repeat_trailer(post["text"]) for post in cluster.get("posts", [])
+        ):
+            LOG.info("Не первый трейлер (по одному из пересказов): %s", cluster["text"][:80])
+            cluster["theme"] = NEUTRAL_THEME
         cluster["weight"] = cluster_weight(cluster)
     clusters.sort(key=lambda cluster: cluster["weight"], reverse=True)
 

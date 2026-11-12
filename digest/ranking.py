@@ -231,6 +231,38 @@ REPEAT_TRAILER_RE = re.compile(
     r"(?:\w+\s+)?(?:тизер|трейлер)",
     re.IGNORECASE,
 )
+# Чьё-то мнение о событии — не событие, даже если в нём есть «увольнение»
+# или «заморозка» (12.11: «Фрэнсис Лоуренс обвинил Джеймса Ганна в постоянных
+# заморозках «Константина 2»» получил вес мажора 1.6). Проверяется до мажора.
+# «Обвинили в …» (мн. ч., суд/скандал) сюда не входит — только «обвинил(а)».
+OPINION_RE = re.compile(
+    r"\bвступил\w* за|\bзаступил\w*|\bподдержал\w*|\bпрокомментировал\w*|"
+    r"\bраскритиковал\w*|\bвысказал\w*|\bпохвалил\w*|\bответил\w* (?:на|критик|хейтер)|"
+    r"\bобвинил\b|\bобвинила\b|\bсчитает\b|\bуверен\w*|\bполагает\b|\bдумает\b|"
+    r"\bнадеется\b|\bпризнал(?:ся|ась)\b|\bрассказал\w*|\bпорассуждал\w*|"
+    r"\bпо (?:его|её|ее|их) (?:словам|мнению)",
+    re.IGNORECASE,
+)
+# Рубрика канала капсом перед двоеточием: «ВОТ И НОВЫЙ ПРОВАЛ:», «ЖДЁМ В СЕТИ:».
+# Это подача, а не факт: «провал» в ней не значит провал в прокате.
+CAPS_HEADING_RE = re.compile(r"^\s*[A-ZА-ЯЁ0-9 !?.,«»\"'-]{4,}:\s*")
+
+
+def theme_lead(text: str) -> str:
+    """Первое предложение для определения темы — без рубрики капсом."""
+    lead = lead_sentence(text)
+    stripped = CAPS_HEADING_RE.sub("", lead)
+    return stripped if len(stripped) >= 15 else lead
+
+
+def is_repeat_trailer(text: str) -> bool:
+    """«Новый / второй / ещё один тизер» — не первый ролик фильма."""
+    lead = theme_lead(text)
+    return bool(REPEAT_TRAILER_RE.search(lead)) and any(
+        pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER
+    )
+
+
 SIGNIFICANCE_MINOR = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
@@ -357,7 +389,9 @@ def significance_factor(text: str) -> float:
     события («не окупится») — это мнение, а не событие: минор.
     Опровержение («отрицает, что сериал отменён») — нейтральная новость.
     """
-    lead = lead_sentence(text)
+    lead = theme_lead(text)
+    if OPINION_RE.search(lead):
+        return MINOR_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
         if FORECAST_RE.search(lead):
             return MINOR_THEME

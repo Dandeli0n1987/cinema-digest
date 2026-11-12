@@ -248,6 +248,25 @@ class ThemeFeedbackTest(unittest.TestCase):
     def test_director_trailer_stays_even_if_not_first(self):
         self.assertEqual(m.significance_factor("Вышел новый трейлер «Дюны 3» Дени Вильнёва."), m.TRAILER_THEME)
 
+    def test_accusation_is_opinion_even_with_major_word(self):
+        """Вечер 12.11: «Лоуренс обвинил Ганна в заморозках» — «заморозка» давала мажор 1.6."""
+        text = ("Режиссер Фрэнсис Лоуренс, который был приписан к сиквелу «Константина» с Киану Ривзом, "
+                "обвинил Джеймса Ганна в постоянных заморозках «Константина 2».")
+        self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
+        # а суд и скандал (мн. ч. «обвинили в») остаются мажором
+        self.assertEqual(m.significance_factor("Продюсера обвинили в мошенничестве, против него подан иск."),
+                         m.MAJOR_THEME)
+
+    def test_caps_heading_is_not_a_fact(self):
+        text = "ВОТ И НОВЫЙ ПРОВАЛ: новый трейлер фильма «Дети крови и костей» с новым актёрским составом."
+        self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+        self.assertEqual(m.significance_factor("ЖДЁМ В СЕТИ: «Диггер» завершает прокат, убытки свыше $250 млн."),
+                         m.MAJOR_THEME)
+
+    def test_repeat_trailer_detected_by_any_retelling(self):
+        self.assertTrue(m.is_repeat_trailer("Динозавр Кейдж во втором тизере «Оружейного барона 2»."))
+        self.assertFalse(m.is_repeat_trailer("Николас Кейдж против Билла Скарсгарда в трейлере «Оружейного барона 2»."))
+
     def test_recent_news_week_window(self):
         records = [
             {"date": "2026-11-04", "news": [{"text": "слишком старая"}]},
