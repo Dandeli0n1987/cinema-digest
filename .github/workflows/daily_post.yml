@@ -101,26 +101,33 @@ jobs:
           HEALTHCHECK_URL: ''
         run: python -m unittest discover -s tests -v
 
-      # Состояние хранится в отдельной ветке state: кэш Actions может
-      # исчезнуть, а ветка — нет. Кэш оставлен как резерв: из него
-      # state.json берётся, только если ветки ещё нет (первый запуск).
+      # Состояние (state.json) и архив постов (archive.jsonl) хранятся в отдельной
+      # ветке state: кэш Actions может исчезнуть, а ветка — нет. Кэш оставлен как
+      # резерв: из него файлы берутся, только если в ветке их ещё нет.
       - name: Восстановление состояния (резерв из кэша)
         uses: actions/cache@v6
         with:
-          path: state.json
+          path: |
+            state.json
+            archive.jsonl
           key: digest-state-${{ github.run_id }}
           restore-keys: |
             digest-state-
 
       - name: Восстановление состояния из ветки state
         run: |
-          if git fetch --depth=1 origin state 2>/dev/null \
-              && git show FETCH_HEAD:state.json > "$RUNNER_TEMP/state.json"; then
-            mv "$RUNNER_TEMP/state.json" state.json
-            echo "state.json взят из ветки state: $(head -c 200 state.json)"
-          else
+          if ! git fetch --depth=1 origin state 2>/dev/null; then
             echo "Ветки state ещё нет — используем кэш, если он есть"
+            exit 0
           fi
+          for file in state.json archive.jsonl; do
+            if git show "FETCH_HEAD:$file" > "$RUNNER_TEMP/$file" 2>/dev/null; then
+              mv "$RUNNER_TEMP/$file" "$file"
+              echo "$file взят из ветки state ($(wc -c < "$file") байт)"
+            else
+              echo "$file в ветке state нет — используем кэш, если он есть"
+            fi
+          done
 
       - name: Запуск скрипта
         run: python main.py
@@ -147,6 +154,7 @@ jobs:
             exit 0
           fi
           cp state.json "$RUNNER_TEMP/state.json"
+          if [ -s archive.jsonl ]; then cp archive.jsonl "$RUNNER_TEMP/archive.jsonl"; fi
           cd "$RUNNER_TEMP"
           rm -rf state-repo
           git init -q state-repo
@@ -161,13 +169,17 @@ jobs:
           fi
           cp "$RUNNER_TEMP/state.json" state.json
           git add state.json
+          if [ -s "$RUNNER_TEMP/archive.jsonl" ]; then
+            cp "$RUNNER_TEMP/archive.jsonl" archive.jsonl
+            git add archive.jsonl
+          fi
           if git diff --cached --quiet; then
-            echo "state.json не изменился"
+            echo "Состояние и архив не изменились"
             exit 0
           fi
           git commit -q -m "state: $(date +%F)"
           git push -q origin state
-          echo "state.json сохранён в ветку state"
+          echo "state.json и archive.jsonl сохранены в ветку state"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

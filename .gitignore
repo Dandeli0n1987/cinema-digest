@@ -6,3 +6,4 @@ __pycache__/
 venv/
 snapshot/
 tests/regression/.download-*/
+archive.jsonl

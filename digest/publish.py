@@ -22,7 +22,15 @@ from .text import (
 )
 
 
-def send_to_telegram(cfg: Config, text: str, collage) -> None:
+def _message_id(response) -> int | None:
+    try:
+        return int(response.json()["result"]["message_id"])
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def send_to_telegram(cfg: Config, text: str, collage) -> int | None:
+    """Публикует пост; возвращает message_id в канале (для архива), если Telegram его дал."""
     if not text.strip():
         raise RuntimeError("Пустой текст дайджеста")
 
@@ -40,7 +48,7 @@ def send_to_telegram(cfg: Config, text: str, collage) -> None:
         )
         if tg_ok(response):
             LOG.info("Дайджест опубликован с коллажем")
-            return
+            return _message_id(response)
         LOG.warning("sendPhoto: HTTP %s %s", response.status_code, response.text[:200])
 
     response = post_request(
@@ -55,7 +63,7 @@ def send_to_telegram(cfg: Config, text: str, collage) -> None:
     )
     if tg_ok(response):
         LOG.info("Дайджест опубликован текстом")
-        return
+        return _message_id(response)
 
     LOG.warning("sendMessage: HTTP %s %s", response.status_code, response.text[:200])
     plain = html.unescape(re.sub(r"<[^>]+>", "", text))
@@ -73,3 +81,4 @@ def send_to_telegram(cfg: Config, text: str, collage) -> None:
             f"Telegram отклонил пост: HTTP {response.status_code} {response.text[:200]}"
         )
     LOG.info("Дайджест опубликован без разметки")
+    return _message_id(response)

@@ -510,6 +510,7 @@ def get_top_channel_news(
     limit: int = 6,
     min_count: int = 0,
     now_utc: dt.datetime | None = None,
+    details: list | None = None,
 ) -> list[str]:
     """Собирает новости из каналов и RSS и ранжирует их относительно уровня источника.
 
@@ -665,5 +666,16 @@ def get_top_channel_news(
             len(cluster["sources"]),
             cluster["age_hours"],
             cluster["text"][:110],
+        )
+    if details is not None:
+        details.extend(
+            {
+                "text": cluster["text"],
+                "sources": list(cluster["sources"]),
+                "score": cluster["score"],
+                "theme": cluster.get("theme"),
+                "weight": cluster.get("weight", 0.0),
+            }
+            for cluster in selected
         )
     return [cluster["text"] for cluster in selected]

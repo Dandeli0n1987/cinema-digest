@@ -45,6 +45,7 @@ from digest.collage import *  # noqa: F401,F403
 from digest.compose import *  # noqa: F401,F403
 from digest.state import *  # noqa: F401,F403
 from digest.publish import *  # noqa: F401,F403
+from digest.archive import *  # noqa: F401,F403
 from digest.health import *  # noqa: F401,F403
 from digest.recorder import *  # noqa: F401,F403
 
@@ -82,6 +83,11 @@ from digest.publish import (
 )
 from digest.ranking import (
     MINOR_THEME,
+)
+from digest.archive import (
+    append_post,
+    build_record,
+    load_archive,
 )
 from digest.health import (
     HealthCollector,
@@ -194,6 +200,7 @@ def main(argv=None) -> int:
     user_news, next_offset = get_user_submitted_news(cfg)
     final_news = list(user_news[:3])
     channel_news: list[str] = []
+    picked_details: list[dict] = []
     if len(final_news) < 3:
         want = 3 - len(final_news)
         for post in get_top_channel_news(
@@ -203,6 +210,7 @@ def main(argv=None) -> int:
             limit=want,
             min_count=max(0, MIN_NEWS - len(final_news)),
             now_utc=now_utc,
+            details=picked_details,
         ):
             if not is_duplicate(post, final_news):
                 final_news.append(post)
@@ -245,6 +253,9 @@ def main(argv=None) -> int:
 
     if cfg.dry_run:
         LOG.info("DRY RUN, публикация пропущена. Текст:\n%s", text)
+        LOG.info(
+            "Архив: в dry_run не пишется; в нём уже постов: %s", len(load_archive())
+        )
         preview = load_state(cfg)
         add_record(preview, record)
         LOG.info(
@@ -253,9 +264,23 @@ def main(argv=None) -> int:
         )
         return 0
 
-    send_to_telegram(cfg, text, collage)
+    message_id = send_to_telegram(cfg, text, collage)
     ack_updates(cfg, next_offset)
     state = mark_posted(cfg, today, final_news, health_record=record)
+    append_post(
+        build_record(
+            cfg,
+            day=today,
+            published_at=dt.datetime.now(dt.timezone.utc),
+            message_id=message_id,
+            text=text,
+            writer=record["writer"],
+            user_news=user_news[:3],
+            news_details=[item for item in picked_details if item["text"] in channel_news],
+            celebrities=celebrities,
+            premieres=premieres,
+        )
+    )
 
     if should_send_weekly(state, today):
         summary = weekly_summary(state.get("health", []), today)

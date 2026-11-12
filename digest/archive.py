@@ -1,0 +1,103 @@
+"""Архив опубликованных постов: по строке JSON на пост (archive.jsonl).
+
+Хранится в ветке state рядом с state.json. Нужен для рубрики «Главное
+за неделю», аналитики (какие темы заходят — по message_id можно найти
+просмотры поста в канале) и подбора весов формулы по реальным данным.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+from pathlib import Path
+
+from .config import Config
+from .constants import LOG
+
+
+def archive_path() -> Path:
+    return Path(os.getenv("ARCHIVE_FILE", "archive.jsonl"))
+
+
+def channel_post_url(cfg: Config, message_id: int | None) -> str | None:
+    """https://t.me/s/vestnikkino → https://t.me/vestnikkino/<id>."""
+    if not message_id:
+        return None
+    match = re.search(r"t\.me/(?:s/)?([A-Za-z0-9_]+)", cfg.digest_url or "")
+    return f"https://t.me/{match.group(1)}/{message_id}" if match else None
+
+
+def build_record(
+    cfg: Config,
+    *,
+    day: dt.date,
+    published_at: dt.datetime,
+    message_id: int | None,
+    text: str,
+    writer: str,
+    user_news,
+    news_details,
+    celebrities,
+    premieres,
+) -> dict:
+    news = [{"from": "бот", "text": str(item)} for item in user_news]
+    for item in news_details:
+        news.append(
+            {
+                "from": "каналы",
+                "text": item["text"],
+                "sources": list(item.get("sources", [])),
+                "score": round(float(item.get("score", 0.0)), 3),
+                "theme": item.get("theme"),
+                "weight": round(float(item.get("weight", 0.0)), 3),
+            }
+        )
+    return {
+        "date": day.isoformat(),
+        "published_at": published_at.replace(microsecond=0).isoformat(),
+        "message_id": message_id,
+        "url": channel_post_url(cfg, message_id),
+        "writer": writer,
+        "news": news,
+        "celebrities": [
+            {"name": person.get("name"), "age": person.get("age"), "movies": person.get("movies")}
+            for person in celebrities
+        ],
+        "premieres": [
+            {"title": item.get("title"), "kind": item.get("kind")} for item in premieres
+        ],
+        "text": text,
+    }
+
+
+def append_post(record: dict, path: Path | None = None) -> bool:
+    """Дописывает пост в архив. Сбой архива не должен ронять уже вышедший пост."""
+    path = path or archive_path()
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        LOG.warning("Архив: не удалось записать пост: %s", exc)
+        return False
+    LOG.info("Архив: пост за %s сохранён (%s)", record.get("date"), record.get("url") or "без ссылки")
+    return True
+
+
+def load_archive(path: Path | None = None, since: dt.date | None = None) -> list[dict]:
+    """Все посты архива (битые строки пропускаются), по желанию — начиная с даты."""
+    path = path or archive_path()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    posts = []
+    for line in lines:
+        try:
+            post = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(post, dict) and (since is None or post.get("date", "") >= since.isoformat()):
+            posts.append(post)
+    return posts
