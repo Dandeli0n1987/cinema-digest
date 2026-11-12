@@ -267,6 +267,17 @@ class ThemeFeedbackTest(unittest.TestCase):
         self.assertTrue(m.is_repeat_trailer("Динозавр Кейдж во втором тизере «Оружейного барона 2»."))
         self.assertFalse(m.is_repeat_trailer("Николас Кейдж против Билла Скарсгарда в трейлере «Оружейного барона 2»."))
 
+    def test_small_cartoon_trailer_is_neutral(self):
+        """Вечер 12.11: «Три богатыря и гуси-лебеди» весил как трейлер большого фильма."""
+        self.assertEqual(m.significance_factor("Трейлер мультфильма «Три богатыря и гуси-лебеди»."),
+                         m.NEUTRAL_THEME)
+        self.assertEqual(m.significance_factor("Трейлер мультфильма Pixar «Хоппер»."), m.TRAILER_THEME)
+
+    def test_dubbed_trailer_is_not_new(self):
+        self.assertEqual(m.significance_factor("Хавьер Бардем и Пенелопа Крус в дублированном трейлере «Бункера»."),
+                         m.NEUTRAL_THEME)
+        self.assertEqual(m.significance_factor("Трейлер «Бункера» в русском дубляже."), m.NEUTRAL_THEME)
+
     def test_recent_news_week_window(self):
         records = [
             {"date": "2026-11-04", "news": [{"text": "слишком старая"}]},
@@ -473,6 +484,34 @@ class GeminiOrderTest(unittest.TestCase):
                          "Сетевая ошибка: ReadTimeout")
 
 
+class RewriteQualityTest(unittest.TestCase):
+    """Отзыв на пересказы 12.11: «Джордан выпустил трейлер», «Диггер завершает прокат»."""
+
+    DIGGER = ("ЖДЁМ В СЕТИ: «Диггер» завершает прокат всего лишь спустя полтора месяца в прокате после "
+              "премьеры Мировые сборы фильма составили $50 млн, а убытки составят свыше $250 млн.")
+
+    def test_lost_key_figure_rejected(self):
+        line, problems = compose_mod.check_news_sentence(
+            "«Диггер» завершает прокат спустя полтора месяца после премьеры.", self.DIGGER)
+        self.assertIsNone(line)
+        self.assertTrue(any("главная цифра" in p for p in problems))
+
+    def test_key_figure_kept_passes(self):
+        line, problems = compose_mod.check_news_sentence(
+            "«Диггер» провалился: при сборах $50 млн убытки превысят $250 млн.", self.DIGGER)
+        self.assertEqual(problems, [])
+
+    def test_key_figures_only_money_and_scores(self):
+        self.assertEqual(compose_mod.key_figures("Ремейк фильма 1999 года выйдет 24 декабря."), set())
+        self.assertEqual(compose_mod.key_figures("Фильм получил 53% на Rotten Tomatoes."), {"53"})
+
+    def test_prompt_has_style_rules_and_examples(self):
+        prompt = m.build_prompt(["новость"])
+        self.assertIn("Трейлеры выпускают студии, а не актёры", prompt)
+        self.assertIn("главную цифру оставь", prompt)
+        self.assertIn("ОБРАЗЦЫ", prompt)
+
+
 class GenerationTest(unittest.TestCase):
     """Пункты 20–21: модель пишет только новости, проверяется каждая строка."""
 
@@ -510,7 +549,8 @@ class GenerationTest(unittest.TestCase):
 
     def test_html_is_escaped(self):
         lines, reasons = m.parse_llm_news(
-            "1. Студия <script>x</script> отменила сиквел «Бэтмена» & всё.\n2. Вышел трейлер «Одиссеи».",
+            "1. Студия <script>x</script> отменила сиквел «Бэтмена» за 200 млн & всё.\n"
+            "2. Вышел трейлер «Одиссеи».",
             self.SOURCES,
         )
         self.assertEqual(reasons, [])

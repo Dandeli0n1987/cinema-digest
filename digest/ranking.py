@@ -227,8 +227,18 @@ RECEPTION_RE = re.compile(
 # «Оружейного барона 2», а первый читатели видели неделей раньше).
 # «Финальный трейлер» сюда не входит: его ждут.
 REPEAT_TRAILER_RE = re.compile(
-    r"\b(?:нов\w+|ещё одн\w+|еще одн\w+|очередн\w+|втор\w+|трет\w+|свеж\w+)\s+"
-    r"(?:\w+\s+)?(?:тизер|трейлер)",
+    r"\b(?:нов\w+|ещё одн\w+|еще одн\w+|очередн\w+|втор\w+|трет\w+|свеж\w+|"
+    r"дублированн\w+)\s+(?:\w+\s+)?(?:тизер|трейлер)"
+    # «трейлер в дубляже» — перевод уже вышедшего ролика, а не новый
+    r"|(?:тизер|трейлер)\w*\s+(?:«[^»]+»\s+)?в\s+(?:русском\s+)?дубляже",
+    re.IGNORECASE,
+)
+# Трейлер мультфильма — событие, только если за ним крупная студия или автор
+# (12.11: «Три богатыря и гуси-лебеди» обогнал трейлеры больших фильмов).
+ANIMATION_RE = re.compile(r"\bмульт\w*|\bанимаци\w*|\bаниме\b", re.IGNORECASE)
+BIG_ANIMATION_RE = re.compile(
+    r"Pixar|Пиксар|Disney|Дисне|DreamWorks|Дримворкс|Ghibli|Гибли|Миядзак|Illumination|"
+    r"Иллюминейшн|Sony Pictures Animation|Aardman|Бёрд|Берд|Человек-паук|Spider-Verse|Тартаковск",
     re.IGNORECASE,
 )
 # Чьё-то мнение о событии — не событие, даже если в нём есть «увольнение»
@@ -402,6 +412,8 @@ def significance_factor(text: str) -> float:
         if DIRECTOR_RE.search(lead):
             # Ролик известного режиссёра — событие, даже если не первый.
             return TRAILER_DIRECTOR_THEME if not REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
+        if ANIMATION_RE.search(lead) and not BIG_ANIMATION_RE.search(lead):
+            return NEUTRAL_THEME
         return NEUTRAL_THEME if REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
         return MINOR_THEME
