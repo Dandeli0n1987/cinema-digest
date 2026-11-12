@@ -364,6 +364,8 @@ def person_role(details: dict) -> str:
 
 
 CYRILLIC_RE = re.compile(r"[а-яё]", re.IGNORECASE)
+# Буквы, которых нет в русском: «Іван Остроховський» — украинский псевдоним TMDB.
+NON_RUSSIAN_CYRILLIC_RE = re.compile(r"[іїєґў]", re.IGNORECASE)
 PATRONYMIC_RE = re.compile(r"(?:ович|евич|ьич|ич|овна|евна|ична|инична)$", re.IGNORECASE)
 
 
@@ -389,7 +391,7 @@ def choose_display_name(wikidata_name: str, tmdb_name: str, aliases) -> tuple[st
     if tmdb_name and CYRILLIC_RE.search(tmdb_name):
         return strip_patronymic(tmdb_name), "TMDB"
     for alias in aliases or []:
-        if CYRILLIC_RE.search(alias):
+        if CYRILLIC_RE.search(alias) and not NON_RUSSIAN_CYRILLIC_RE.search(alias):
             return strip_patronymic(alias.strip()), "псевдоним TMDB"
     return (tmdb_name or wikidata_name).strip(), "TMDB" if tmdb_name else "Wikidata"
 

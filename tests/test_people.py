@@ -44,6 +44,11 @@ class NamesTest(unittest.TestCase):
         # Нет и его — первый кириллический псевдоним
         self.assertEqual(people.choose_display_name("Sam Rockwell", "Sam Rockwell", ["Сэм Роквелл"]),
                          ("Сэм Роквелл", "псевдоним TMDB"))
+        # Украинский псевдоним не годится — лучше латиница
+        self.assertEqual(
+            people.choose_display_name("Ivan Ostrochovský", "Ivan Ostrochovský", ["Іван Остроховський"])[0],
+            "Ivan Ostrochovský",
+        )
         # Совсем нет кириллицы
         self.assertEqual(people.choose_display_name("Sam Rockwell", "Sam Rockwell", [])[0], "Sam Rockwell")
 

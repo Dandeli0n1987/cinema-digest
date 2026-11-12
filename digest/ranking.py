@@ -51,7 +51,7 @@ def same_title_trailer(text_a: str, text_b: str) -> bool:
     return bool(lead_titles(text_a) & lead_titles(text_b))
 
 
-def borrow_link(best: dict, posts: list[dict]) -> str:
+def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> str:
     """Текст представителя; если в нём нет ссылки — со ссылкой соседа.
 
     Представителя выбирают по центральности, и им может оказаться
@@ -60,7 +60,9 @@ def borrow_link(best: dict, posts: list[dict]) -> str:
     Для трейлера предпочитаем ссылку на YouTube.
     """
     text = best["text"]
+    origin = origin if origin is not None else {}
     if story_link(text):
+        origin["link"] = f"из текста {best['channel']}"
         return text
 
     def article_link(post: dict) -> str | None:
@@ -75,13 +77,13 @@ def borrow_link(best: dict, posts: list[dict]) -> str:
     links += [(article_link(post), f"адрес статьи {post['channel']}") for post in others]
     links = [(url, source) for url, source in links if url]
     if not links:
-        LOG.info("Ссылка: нет ни в одном пересказе — «%s»", text[:70])
+        origin["link"] = "нет ни в одном пересказе"
         return text
     if is_trailer_lead(text):
         # Для трейлера ролик важнее статьи о нём (сортировка устойчивая).
         links.sort(key=lambda item: "youtu" not in item[0])
     url, source = links[0]
-    LOG.info("Ссылка: %s (%s) — «%s»", url, source, text[:70])
+    origin["link"] = source
     return attach_link(text, url)
 
 
@@ -147,7 +149,9 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                 len(post["text"]),
             ),
         )
-        cluster["text"] = borrow_link(best, cluster["posts"])
+        origin: dict = {}
+        cluster["text"] = borrow_link(best, cluster["posts"], origin)
+        cluster["link_origin"] = origin.get("link", "")
         cluster["channel"] = best["channel"]
         cluster["age_hours"] = best["age_hours"]
     return clusters

@@ -326,9 +326,9 @@ def main(argv=None) -> int:
         info = details_by_text.get(item)
         if info:
             LOG.info(
-                "Итоговая новость %s [%s; вес %.2f = рейтинг %.2f × тема %.2f]: %s",
+                "Итоговая новость %s [%s; вес %.2f = рейтинг %.2f × тема %.2f; ссылка: %s]: %s",
                 index, ", ".join(info["sources"]), info["weight"], info["score"],
-                info.get("theme") or 0, item[:150],
+                info.get("theme") or 0, info.get("link_origin") or "—", item[:150],
             )
         else:
             LOG.info("Итоговая новость %s [прислали боту]: %s", index, item[:150])

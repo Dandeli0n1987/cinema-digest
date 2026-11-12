@@ -678,6 +678,7 @@ def get_top_channel_news(
                 "score": cluster["score"],
                 "theme": cluster.get("theme"),
                 "weight": cluster.get("weight", 0.0),
+                "link_origin": cluster.get("link_origin", ""),
             }
             for cluster in selected
         )
