@@ -1,0 +1,80 @@
+{
+  "captured_at": "2026-11-12T09:41:38+00:00",
+  "channels": [
+    "https://t.me/s/kinopoisk_soon",
+    "https://t.me/s/qewbsnews",
+    "https://t.me/s/themovieblogteam",
+    "https://t.me/s/greengrassreal"
+  ],
+  "rss": [
+    "https://www.intermedia.ru/rss.xml",
+    "https://www.kinonews.ru/rss/",
+    "https://www.film.ru/rss.xml",
+    "https://kg-portal.ru/rss/news.rss"
+  ],
+  "digest_url": "https://t.me/s/vestnikkino",
+  "news_max_age_hours": 36,
+  "min_news_weight": 0.6,
+  "min_news_views": 0,
+  "previous_news": [
+    "Джулианна Мур и Пол Джаматти в новом трейлере (https://www.youtube.com/watch?v=lF9n06SMDPU) «Дебюта». Музыкальная комедия Джесси Айзенберга выйдет в российский прокат 24 декабря..",
+    "Фильм «Кошмар на улице Вязов» от Warner Bros отменён, в работе остаётся версия Paramount.",
+    "Вышел трейлер (https://www.youtube.com/watch?v=-IK_cCkRqfU) «Чернил» Дэнни Бойла — фильма об истории британского таблоида The Sun. В главных ролях: Джек О'Коннелл, Клэр Фой и Гай Пирс. В российских кинотеатрах — с 10 декабря.",
+    "Для «Дюны 3» (https://variety.com/2026/artisans/news/dune-3-spaceship-55-tons-1236937875/) построили 55-тонный корабль и огромного червя.",
+    "В фильме по Magic: The Gathering (https://deadline.com/2026/11/maya-hawke-magic-the-gathering-movie-1237213391/) сыграет Майя Хоук.",
+    "«Социальная расплата» (https://whentostream.com/aaron-sorkins-the-social-reckoning-digital-streaming-release-date-revealed/) выйдет в «цифре» уже 24 ноября.",
+    "Вышел трейлер (https://www.youtube.com/watch?v=2ZW9QDB_PHA) черной комедии «Галеристка» с Портман и Ортегой.",
+    "О BioWare выпустят (https://deadline.com/2026/11/massive-effect-bioware-story-doc-super-channel-1237213018/) документальный фильм об истории студии.",
+    "Paramount работают над новым мультфильмом о Флинстоунах в CG.",
+    "Мультфильм «Кот в шляпе» дебютировал с 48% свежести при 40 обзорах на Rotten Tomatoes.",
+    "Свежий трейлер (https://www.youtube.com/watch?v=fJH-wfSXnWg) «Новых похождений Клиффа Бута» с Брэдом Питтом.",
+    "«Годзилла: Минус ноль» заработала 14,5 млн долларов в первый день проката в США.",
+    "Брэдли Купер сыграет в фильме по франшизе G.I. Joe.",
+    "Журналист Джастин Кролл из Deadline сообщил, что имя нового Джеймса Бонда будет объявлено до Дня Благодарения.",
+    "LEGO набор по фильму «Интерстеллар» находится в разработке.",
+    "Сборы «Глиноликого» преодолели отметку в 100 млн долларов при бюджете в 44 млн.",
+    "Создатели «Жаркого соперничества» снимают не один, а два сезона разом. В дальнейшем планируется фильм не про главных героев.",
+    "Вышел финальный трейлер (https://www.youtube.com/watch?v=hLSQgB0UBjI) «Бегущего по лезвию 2099» — премьера 25 ноября.",
+    "«Сердце зверя» с Брэдом Питтом вышло в «цифре»: доступно на Apple TV (https://tv.apple.com/us/movie/heart-of-the-beast/umc.cmc.nzfrrcork0mq1tn5c0kevdvl) и Prime Video (https://www.amazon.com/gp/video/detail/B0H9DQT7BM).",
+    "Джеймса Ганна и Питера Сафрана уволили с должности главы DCU. Причиной увольнения стали финансовые результаты их фильмов в прокате и неясное будущее."
+  ],
+  "user_news": [],
+  "pages": {
+    "https://t.me/s/vestnikkino": {
+      "file": "t.me_s_vestnikkino.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/qewbsnews": {
+      "file": "t.me_s_qewbsnews.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/themovieblogteam": {
+      "file": "t.me_s_themovieblogteam.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/greengrassreal": {
+      "file": "t.me_s_greengrassreal.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/kinopoisk_soon": {
+      "file": "t.me_s_kinopoisk_soon.html",
+      "encoding": "utf-8"
+    },
+    "https://www.kinonews.ru/rss/": {
+      "file": "www.kinonews.ru_rss.xml",
+      "encoding": "UTF-8"
+    },
+    "https://www.film.ru/rss.xml": {
+      "file": "www.film.ru_rss.xml.xml",
+      "encoding": "utf-8"
+    },
+    "https://www.intermedia.ru/rss.xml": {
+      "file": "www.intermedia.ru_rss.xml.xml",
+      "encoding": "utf-8"
+    },
+    "https://kg-portal.ru/rss/news.rss": {
+      "file": "kg-portal.ru_rss_news.rss.xml",
+      "encoding": null
+    }
+  }
+}
