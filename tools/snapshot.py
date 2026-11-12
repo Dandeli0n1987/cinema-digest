@@ -144,7 +144,7 @@ def from_run(run_id: str, name: str | None, force: bool) -> int:
     tmp.rename(case_dir)
     expected = rc.load_expected(case_dir)
     actual = rc.run_case(case_dir)
-    missing, extra = rc.compare(actual, expected["selected"])
+    missing, extra = rc.check_expected(actual, expected)
     print(f"Снимок {case_dir.relative_to(ROOT)} готов. В тот день бот выбрал:")
     for index, item in enumerate(expected["selected"], 1):
         print(f"  {index}. {str(item)[:140]}")
@@ -159,7 +159,11 @@ def from_run(run_id: str, name: str | None, force: bool) -> int:
 def update_all() -> int:
     changed = 0
     for case_dir in rc.case_dirs():
-        expected = rc.load_expected(case_dir)["selected"]
+        full = rc.load_expected(case_dir)
+        if "selected" not in full:
+            print(f"= {case_dir.name}: частичный эталон (required/forbidden) — не пересчитываю")
+            continue
+        expected = full["selected"]
         actual = rc.run_case(case_dir)
         missing, extra = rc.compare(actual, expected)
         if not missing and not extra:

@@ -63,6 +63,28 @@ def compare(actual: list[str], expected: list) -> tuple[list[str], list[str]]:
     return missing, left
 
 
+def check_expected(actual: list[str], expected: dict) -> tuple[list[str], list[str]]:
+    """(чего не хватает, что лишнее) для эталона.
+
+    Полный эталон — "selected": ровно эти новости, в любом порядке.
+    Частичный — "required" (обязаны попасть) и "forbidden" (не должны);
+    остальные места свободны: удобно, когда человек сказал, что точно нужно
+    и что точно нет, но не назвал замену.
+    """
+    if "selected" in expected:
+        return compare(actual, expected["selected"])
+    missing, _ = compare(actual, expected.get("required", []))
+    extra = [
+        item for item in actual
+        if any(
+            same_news(item, option)
+            for bad in expected.get("forbidden", [])
+            for option in (bad if isinstance(bad, list) else [bad])
+        )
+    ]
+    return missing, extra
+
+
 def make_cfg(meta: dict) -> m.Config:
     return m.Config(
         tg_token="", tg_chat_id="", gemini_key="", tmdb_key="",

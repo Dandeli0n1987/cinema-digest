@@ -1,0 +1,63 @@
+{
+  "captured_at": "2026-11-12T09:30:55+00:00",
+  "channels": [
+    "https://t.me/s/kinopoisk_soon",
+    "https://t.me/s/qewbsnews",
+    "https://t.me/s/themovieblogteam",
+    "https://t.me/s/greengrassreal"
+  ],
+  "rss": [
+    "https://www.intermedia.ru/rss.xml",
+    "https://www.kinonews.ru/rss/",
+    "https://www.film.ru/rss.xml",
+    "https://kg-portal.ru/rss/news.rss"
+  ],
+  "digest_url": "https://t.me/s/vestnikkino",
+  "news_max_age_hours": 36,
+  "min_news_weight": 0.6,
+  "min_news_views": 0,
+  "previous_news": [
+    "Джулианна Мур и Пол Джаматти в новом трейлере (https://www.youtube.com/watch?v=lF9n06SMDPU) «Дебюта». Музыкальная комедия Джесси Айзенберга выйдет в российский прокат 24 декабря..",
+    "Фильм «Кошмар на улице Вязов» от Warner Bros отменён, в работе остаётся версия Paramount.",
+    "Вышел трейлер (https://www.youtube.com/watch?v=-IK_cCkRqfU) «Чернил» Дэнни Бойла — фильма об истории британского таблоида The Sun. В главных ролях: Джек О'Коннелл, Клэр Фой и Гай Пирс. В российских кинотеатрах — с 10 декабря."
+  ],
+  "user_news": [],
+  "pages": {
+    "https://t.me/s/vestnikkino": {
+      "file": "t.me_s_vestnikkino.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/qewbsnews": {
+      "file": "t.me_s_qewbsnews.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/themovieblogteam": {
+      "file": "t.me_s_themovieblogteam.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/kinopoisk_soon": {
+      "file": "t.me_s_kinopoisk_soon.html",
+      "encoding": "utf-8"
+    },
+    "https://t.me/s/greengrassreal": {
+      "file": "t.me_s_greengrassreal.html",
+      "encoding": "utf-8"
+    },
+    "https://www.film.ru/rss.xml": {
+      "file": "www.film.ru_rss.xml.xml",
+      "encoding": "utf-8"
+    },
+    "https://www.intermedia.ru/rss.xml": {
+      "file": "www.intermedia.ru_rss.xml.xml",
+      "encoding": "utf-8"
+    },
+    "https://kg-portal.ru/rss/news.rss": {
+      "file": "kg-portal.ru_rss_news.rss.xml",
+      "encoding": null
+    },
+    "https://www.kinonews.ru/rss/": {
+      "file": "www.kinonews.ru_rss.xml",
+      "encoding": "UTF-8"
+    }
+  }
+}

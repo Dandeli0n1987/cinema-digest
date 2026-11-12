@@ -222,6 +222,42 @@ class PreviousDigestTest(unittest.TestCase):
             self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), [])
 
 
+class ThemeFeedbackTest(unittest.TestCase):
+    """Отзыв автора на пост 12.11 (повторный запуск)."""
+
+    def test_someone_defends_someone_is_minor(self):
+        text = "Фрэнк Грилло вступился за Джеймса Ганна и Питера Сафрана после их ухода из DC."
+        self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
+
+    def test_critics_reception_weighs_like_trailer(self):
+        text = "«Как ограбить банк» Дэвида Литча получил 53% на Rotten Tomatoes и 53 балла на Metacritic."
+        self.assertEqual(m.significance_factor(text), m.TRAILER_THEME)
+
+    def test_box_office_weighs_like_trailer(self):
+        text = "«Годзилла: Минус ноль» заработала 14,5 млн долларов в первый день проката."
+        self.assertEqual(m.significance_factor(text), m.TRAILER_THEME)
+
+    def test_another_trailer_is_neutral(self):
+        text = "Для «Оружейного барона 2» с Николасом Кейджем выпустили новый тизер."
+        self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+
+    def test_first_and_final_trailers_stay(self):
+        self.assertEqual(m.significance_factor("Трейлер «Вершины» — нового фильма Юрия Быкова."), m.TRAILER_THEME)
+        self.assertEqual(m.significance_factor("Вышел финальный трейлер «Бегущего по лезвию 2099»."), m.TRAILER_THEME)
+
+    def test_director_trailer_stays_even_if_not_first(self):
+        self.assertEqual(m.significance_factor("Вышел новый трейлер «Дюны 3» Дени Вильнёва."), m.TRAILER_THEME)
+
+    def test_recent_news_week_window(self):
+        records = [
+            {"date": "2026-11-04", "news": [{"text": "слишком старая"}]},
+            {"date": "2026-11-06", "news": [{"text": "неделю назад"}],
+             "channel": {"news": [{"text": "версия канала"}]}},
+            {"date": "2026-11-12", "news": [{"text": "сегодняшняя"}]},
+        ]
+        self.assertEqual(m.recent_news(records, dt.date(2026, 11, 12)), ["неделю назад", "версия канала"])
+
+
 class ForecastAndMergeTest(unittest.TestCase):
     """Снимок 12.11: прогноз — не провал, подпись канала не склеивает истории."""
 

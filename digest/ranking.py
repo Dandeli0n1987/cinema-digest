@@ -206,9 +206,36 @@ DIRECTOR_RE = re.compile(
 )
 
 
+# Реакция критиков и деньги — то, ради чего читают канал: «53% на Rotten
+# Tomatoes», «собрал 14,5 млн в первый день». Весят как трейлер (12.11:
+# «Как ограбить банк» с весом 1.0 уступил вирусному мнению Грилло).
+RECEPTION_RE = re.compile(
+    r"Rotten Tomatoes|Metacritic|\bIMDb\b|\bсвежест\w*|оценк\w* критик|рецензи\w*|"
+    r"\bкассов\w*|\bсбор(?:ы|ов|ам|ах)\b|\bсобрал\w*|\bзаработал\w*",
+    re.IGNORECASE,
+)
+# Не первый ролик фильма: «выпустили новый тизер», «ещё один трейлер».
+# Первый трейлер — событие, очередной — обычная новость (12.11: «новый тизер»
+# «Оружейного барона 2», а первый читатели видели неделей раньше).
+# «Финальный трейлер» сюда не входит: его ждут.
+REPEAT_TRAILER_RE = re.compile(
+    r"\b(?:нов\w+|ещё одн\w+|еще одн\w+|очередн\w+|втор\w+|трет\w+|свеж\w+)\s+"
+    r"(?:\w+\s+)?(?:тизер|трейлер)",
+    re.IGNORECASE,
+)
 SIGNIFICANCE_MINOR = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
+        # Чужое мнение о событии — не событие (12.11: «Фрэнк Грилло вступился
+        # за Джеймса Ганна» с четырьмя источниками стал главной новостью).
+        r"\bвступил\w* за",
+        r"\bзаступил\w*",
+        r"\bподдержал\w*",
+        r"\bпрокомментировал\w*",
+        r"\bраскритиковал\w*",
+        r"\bвысказал\w*",
+        r"\bпохвалил\w*",
+        r"\bответил\w* (?:на|критик|хейтер)",
         r"\bпостер",
         r"\bкадр",
         r"\bфото",
@@ -330,9 +357,14 @@ def significance_factor(text: str) -> float:
             return NEUTRAL_THEME
         return MAJOR_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
-        return TRAILER_DIRECTOR_THEME if DIRECTOR_RE.search(lead) else TRAILER_THEME
+        if DIRECTOR_RE.search(lead):
+            # Ролик известного режиссёра — событие, даже если не первый.
+            return TRAILER_DIRECTOR_THEME if not REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
+        return NEUTRAL_THEME if REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
         return MINOR_THEME
+    if RECEPTION_RE.search(lead):
+        return TRAILER_THEME
     return NEUTRAL_THEME
 
 

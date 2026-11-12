@@ -165,6 +165,24 @@ def sync_with_channel(records: list[dict], channel_posts: list[dict]) -> int:
     return changed
 
 
+def recent_news(records: list[dict], today: dt.date, days: int = 7) -> list[str]:
+    """Тексты новостей архива за последние дни (без сегодняшнего): и версии бота,
+    и опубликованные в канале. Нужны, чтобы не повторять историю всю неделю,
+    а не только на следующий день."""
+    since = (today - dt.timedelta(days=days)).isoformat()
+    until = today.isoformat()
+    texts: list[str] = []
+    for record in records:
+        if not (since <= record.get("date", "") < until):
+            continue
+        items = list(record.get("news") or []) + list((record.get("channel") or {}).get("news") or [])
+        for item in items:
+            text = str(item.get("text") or "").strip()
+            if text and text not in texts:
+                texts.append(text)
+    return texts
+
+
 def load_archive(path: Path | None = None, since: dt.date | None = None) -> list[dict]:
     """Все посты архива (битые строки пропускаются), по желанию — начиная с даты."""
     path = path or archive_path()

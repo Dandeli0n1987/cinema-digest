@@ -93,6 +93,7 @@ from digest.archive import (
     append_post,
     build_record,
     load_archive,
+    recent_news,
     save_archive,
     sync_with_channel,
 )
@@ -211,6 +212,11 @@ def main(argv=None) -> int:
     if recorder:
         recorder.__enter__()
     previous_news = load_previous_news(cfg, today)
+    # Не только вчерашний пост: история, вышедшая на этой неделе, тоже повтор.
+    week_news = [text for text in recent_news(load_archive(), today) if text not in previous_news]
+    if week_news:
+        LOG.info("Повторы недели: в архиве за 7 дней ещё новостей %s", len(week_news))
+        previous_news = list(previous_news) + week_news
     if not previous_news:
         LOG.info("Новостей прошлого кинодня нет — проверять повторы не с чем")
     LOG.info(

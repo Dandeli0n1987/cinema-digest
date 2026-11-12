@@ -11,7 +11,7 @@
 import logging
 import unittest
 
-from regression_case import case_dirs, compare, load_expected, run_case
+from regression_case import case_dirs, check_expected, load_expected, run_case
 
 
 class RegressionTest(unittest.TestCase):
@@ -25,7 +25,7 @@ class RegressionTest(unittest.TestCase):
                 with self.subTest(snapshot=case_dir.name):
                     expected = load_expected(case_dir)
                     actual = run_case(case_dir)
-                    missing, extra = compare(actual, expected["selected"])
+                    missing, extra = check_expected(actual, expected)
                     # known_failure: эталон записан, а формула его пока не даёт.
                     # Такой снимок не блокирует публикацию (тесты идут в CI перед
                     # постом), но виден в выводе как пропущенный с причиной.
@@ -44,7 +44,7 @@ class RegressionTest(unittest.TestCase):
                             f"\nСнимок {case_dir.name}: выбор отличается от эталона."
                             + (f"\nЗаметка: {expected['note']}" if expected.get("note") else "")
                             + "\nНе выбрано, а должно:\n  " + ("\n  ".join(missing) or "—")
-                            + "\nВыбрано лишнее:\n  " + ("\n  ".join(x[:140] for x in extra) or "—")
+                            + "\nВыбрано лишнее или запрещённое:\n  " + ("\n  ".join(x[:140] for x in extra) or "—")
                         )
         finally:
             logging.disable(logging.NOTSET)
