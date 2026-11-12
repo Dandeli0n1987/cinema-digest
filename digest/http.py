@@ -43,6 +43,10 @@ WDQS_ONCE = build_session(retries=0)
 
 def describe_error(exc: BaseException) -> str:
     """Короткое описание ошибки без URL: в URL лежат токены."""
+    # Свои RuntimeError бот собирает сам и без URL — их текст и есть суть
+    # («Сетевая ошибка: ReadTimeout»), иначе в логе остаётся голое «RuntimeError».
+    if type(exc) is RuntimeError and str(exc):
+        return str(exc)
     response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
     return type(exc).__name__ + (f" (HTTP {status})" if status else "")

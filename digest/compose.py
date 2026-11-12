@@ -316,6 +316,7 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
 
     for model in cfg.models:
         for attempt in range(2):
+            started = time.monotonic()
             try:
                 response = post_request(
                     f"{GEMINI_API}/models/{model}:generateContent",
@@ -325,8 +326,9 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
                 )
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("Gemini %s: %s", model, describe_error(exc))
-                time.sleep(2 ** attempt)
-                continue
+                # Таймаут повторять бессмысленно: модель медленная, ждать ещё 25 с
+                # хуже, чем сразу спросить следующую.
+                break
 
             if response.status_code == 200:
                 try:
@@ -342,6 +344,7 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
                     LOG.warning("Gemini %s: ответ оборван по лимиту токенов", model)
                     break
                 if text:
+                    LOG.info("Gemini %s ответил за %.1f с", model, time.monotonic() - started)
                     return text.replace("```html", "").replace("```", "").strip()
                 LOG.warning("Gemini %s: пустой ответ", model)
                 break
@@ -353,9 +356,11 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
             LOG.warning("Gemini %s: HTTP %s", model, response.status_code)
             if response.status_code == 429:
                 retry_after = response.headers.get("Retry-After", "")
-                if retry_after.isdigit():
-                    time.sleep(min(int(retry_after), 10))
+                if retry_after.isdigit() and int(retry_after) <= 10 and attempt == 0:
+                    time.sleep(int(retry_after))
                     continue
+                # Квота модели кончилась — следующая модель, а не повтор.
+                break
             time.sleep(2 ** attempt)
 
     return None

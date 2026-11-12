@@ -516,7 +516,10 @@ LIMIT {limit}
 """
     data = None
     last_error: Exception | None = None
-    for endpoint in (WDQS_URL, QLEVER_URL):
+    # QLever первым: этот запрос (все люди с фильтром по дню рождения) WDQS
+    # не успевает за 45 с, а с адресов GitHub рвёт соединение через 2 с.
+    # QLever отвечает за ~3 с. WDQS остаётся запасным.
+    for endpoint in (QLEVER_URL, WDQS_URL):
         try:
             data = get_json(
                 endpoint,
@@ -525,8 +528,8 @@ LIMIT {limit}
                 headers={"Accept": "application/sparql-results+json"},
                 timeout=45,
             )
-            if endpoint == QLEVER_URL:
-                LOG.info("Wikidata: WDQS не ответил, использую QLever")
+            if endpoint == WDQS_URL:
+                LOG.info("Wikidata: QLever не ответил, использую WDQS")
             break
         except Exception as exc:  # noqa: BLE001
             last_error = exc

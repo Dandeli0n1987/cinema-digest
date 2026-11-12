@@ -342,6 +342,48 @@ class AlreadyPostedTest(unittest.TestCase):
             self.assertFalse(m.already_posted(make_cfg(), NOW.date()))
 
 
+class GeminiOrderTest(unittest.TestCase):
+    """Медленная или исчерпанная модель — сразу следующая, без повторов."""
+
+    def ok(self, text):
+        response = mock.Mock(status_code=200, headers={})
+        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+        return response
+
+    def run_models(self, responses):
+        calls = []
+
+        def fake_post(url, **kwargs):
+            calls.append(url.split("/models/")[1].split(":")[0])
+            result = responses[len(calls) - 1]
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        cfg = make_cfg(models=("a", "b", "c"))
+        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.time, "sleep"):
+            text = compose_mod.call_gemini(cfg, "prompt")
+        return text, calls
+
+    def test_timeout_moves_to_next_model(self):
+        text, calls = self.run_models([RuntimeError("Сетевая ошибка: ReadTimeout"), self.ok("1. Да.")])
+        self.assertEqual(text, "1. Да.")
+        self.assertEqual(calls, ["a", "b"])
+
+    def test_quota_moves_to_next_model(self):
+        quota = mock.Mock(status_code=429, headers={})
+        text, calls = self.run_models([quota, self.ok("1. Да.")])
+        self.assertEqual(calls, ["a", "b"])
+
+    def test_lite_models_first_by_default(self):
+        self.assertTrue(m.DEFAULT_MODELS[0].endswith("flash-lite"))
+
+    def test_runtime_error_text_in_log(self):
+        self.assertEqual(m.describe_error(RuntimeError("Сетевая ошибка: ReadTimeout")),
+                         "Сетевая ошибка: ReadTimeout")
+
+
 class GenerationTest(unittest.TestCase):
     """Пункты 20–21: модель пишет только новости, проверяется каждая строка."""
 
