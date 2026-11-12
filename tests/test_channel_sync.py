@@ -98,6 +98,13 @@ class WeeklyFromChannelTest(unittest.TestCase):
         self.assertEqual(items[1]["line"], 'Вышел <a href="https://youtu.be/a">трейлер</a> «Альфы».')
         self.assertEqual(items[1]["weight"], 1.2)
 
+    def test_only_latest_post_of_day(self):
+        morning = bot_record("2026-11-12", ["Вышел трейлер «Альфа»."], [1.5])
+        rerun = bot_record("2026-11-12", ["Студия отменила сериал «Гамма»."], [3.0])
+        rerun["published_at"] = "2026-11-12T09:31:00+00:00"
+        texts = [item["text"] for item in weekly.select_weekly([morning, rerun], dt.date(2026, 11, 15))]
+        self.assertEqual(texts, ["Студия отменила сериал «Гамма»."])
+
     def test_without_channel_uses_bot_text(self):
         record = bot_record("2026-11-12", ["Вышел трейлер «Альфа»."], [1.5])
         items = weekly.select_weekly([record], dt.date(2026, 11, 15))

@@ -60,6 +60,15 @@ class ArchiveTest(unittest.TestCase):
             recent = archive.load_archive(path, since=dt.date(2026, 11, 11))
             self.assertEqual([post["date"] for post in recent], ["2026-11-12"])
 
+    def test_rerun_same_day_replaces_record(self):
+        """12.11: повторный запуск с force записал второй пост за день."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "archive.jsonl"
+            archive.append_post(self.record("2026-11-12", message_id=53), path)
+            archive.append_post(self.record("2026-11-12", message_id=54), path)
+            posts = archive.load_archive(path)
+            self.assertEqual([p["message_id"] for p in posts], [54])
+
     def test_missing_archive_is_empty(self):
         self.assertEqual(archive.load_archive(Path("нет-такого-файла.jsonl")), [])
 

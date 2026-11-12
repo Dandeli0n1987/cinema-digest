@@ -95,10 +95,18 @@ def matching_news(line_text: str, news: list[dict]) -> dict:
     return {}
 
 
+def latest_per_day(posts: list[dict]) -> list[dict]:
+    """По одному посту на день — последний: повторный запуск заменяет утренний."""
+    latest: dict[str, dict] = {}
+    for post in sorted(posts, key=lambda item: item.get("published_at", "")):
+        latest[post.get("date", "")] = post
+    return list(latest.values())
+
+
 def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
     since, until = week_range(today)
     candidates = []
-    for post in posts:
+    for post in latest_per_day(posts):
         date = post.get("date", "")
         if not (since.isoformat() <= date <= until.isoformat()):
             continue

@@ -81,14 +81,25 @@ def build_record(
 
 
 def append_post(record: dict, path: Path | None = None) -> bool:
-    """Дописывает пост в архив. Сбой архива не должен ронять уже вышедший пост."""
+    """Записывает пост в архив: один пост бота на день.
+
+    Если за этот день пост уже отправляли (повторный запуск с force),
+    прежняя запись заменяется — в канал уходит последняя версия.
+    Сбой архива не должен ронять уже вышедший пост.
+    """
     path = path or archive_path()
-    try:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        LOG.warning("Архив: не удалось записать пост: %s", exc)
+    existing = load_archive(path)
+    records = [
+        item for item in existing
+        if item.get("date") != record.get("date") or item.get("backfilled")
+    ]
+    replaced = len(existing) - len(records)
+    records.append(record)
+    if not save_archive(records, path):
+        LOG.warning("Архив: не удалось записать пост")
         return False
+    if replaced:
+        LOG.info("Архив: пост за %s уже был — заменён новой версией", record.get("date"))
     LOG.info("Архив: пост за %s сохранён (%s)", record.get("date"), record.get("url") or "без ссылки")
     return True
 
