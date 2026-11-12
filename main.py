@@ -118,6 +118,9 @@ from digest.health import (
     should_send_weekly,
     weekly_summary,
 )
+from digest.report import (
+    build_report,
+)
 from digest.recorder import (
     SourceRecorder,
 )
@@ -160,6 +163,10 @@ def send_weekly_summary(cfg, state: dict, today: dt.date) -> None:
         if send_admin_message(cfg, summary):
             state["health_report_date"] = today.isoformat()
             save_state(cfg, state)
+    report = build_report(load_archive(), today)
+    if report:
+        LOG.info("Отчёт «что заходит»:\n%s", report)
+        send_admin_message(cfg, report)
 
 
 def log_run_summary(timer, record, news, celebrities, premieres, sent: bool) -> None:
