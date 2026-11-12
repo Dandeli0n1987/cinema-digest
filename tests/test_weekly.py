@@ -86,6 +86,18 @@ class SelectTest(unittest.TestCase):
             item.pop("weight")
         self.assertEqual(weekly.select_weekly(posts, SUNDAY)[0]["text"], "Студия уволила главу DC.")
 
+    def test_trailers_are_limited(self):
+        """Неделя — не подборка роликов: не больше двух трейлеров."""
+        posts = [bot_post("2026-11-11", [
+            "Вышел трейлер «Первого».",
+            "Вышел трейлер «Второго».",
+            "Вышел трейлер «Третьего».",
+            "Студия уволила главу DC.",
+        ], [3.0, 2.9, 2.8, 1.0])]
+        texts = [item["text"] for item in weekly.select_weekly(posts, SUNDAY)]
+        self.assertEqual(sum("трейлер" in text.lower() for text in texts), 2)
+        self.assertIn("Студия уволила главу DC.", texts)
+
     def test_build_post(self):
         items = [{"line": 'Вышел <a href="https://youtu.be/x">тизер</a>.'}]
         text = weekly.build_weekly_post(SUNDAY, items)

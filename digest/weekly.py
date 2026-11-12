@@ -3,7 +3,8 @@
 Новости берутся из архива (archive.jsonl) уже в опубликованном виде: строки
 дневных постов прошли проверку модели и содержат ссылки, поэтому заново
 переписывать их не нужно. Отбор — по весу новости (рейтинг × тема), без
-повторов одной истории и не больше одной новости на франшизу.
+повторов одной истории, не больше одной новости на франшизу и не больше
+двух трейлеров: иначе неделя превращается в подборку роликов.
 """
 
 from __future__ import annotations
@@ -13,11 +14,16 @@ import html
 import re
 
 from .constants import LOG, MONTHS_RU
-from .ranking import significance_factor, story_franchise
+from .ranking import is_trailer_lead, significance_factor, story_franchise
 from .text import repeat_reason
 
 WEEKLY_NEWS = 5
 WEEKLY_MIN_NEWS = 3
+# Трейлеры — самый частый тип новости, и весят они выше кастинга и интервью.
+# Без ограничения «Главное за неделю» становится подборкой роликов: на архиве
+# 12.11 из пяти пунктов четыре были трейлерами. Оставляем два лучших,
+# остальные места — другим темам недели.
+WEEKLY_MAX_TRAILERS = 2
 # У записей, заполненных из канала задним числом, веса нет — берём хотя бы
 # вес темы из той же формулы (увольнение 1.6, трейлер 1.4, мелочь 0.5),
 # а внутри поста первые пункты чуть важнее.
@@ -111,12 +117,21 @@ def select_weekly(posts: list[dict], today: dt.date, count: int = WEEKLY_NEWS) -
     )
     chosen: list[dict] = []
     franchises: set[str] = set()
+    trailers = 0
     for item in candidates:
         if len(chosen) >= count:
             break
         reason = repeat_reason(item["text"], [picked["text"] for picked in chosen])
         if reason:
             LOG.info("Неделя: пропуск повтора (%s): %s", reason, item["text"][:80])
+            continue
+        trailer = is_trailer_lead(item["text"])
+        if trailer and trailers >= WEEKLY_MAX_TRAILERS:
+            LOG.info(
+                "Неделя: трейлеров уже %s, пропуск: %s",
+                trailers,
+                item["text"][:80],
+            )
             continue
         franchise = story_franchise(item["text"])
         if franchise and franchise in franchises:
@@ -125,6 +140,8 @@ def select_weekly(posts: list[dict], today: dt.date, count: int = WEEKLY_NEWS) -
         if franchise:
             franchises.add(franchise)
         chosen.append(item)
+        if trailer:
+            trailers += 1
     return chosen
 
 

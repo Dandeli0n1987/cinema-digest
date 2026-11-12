@@ -210,6 +210,17 @@ class PreviousDigestTest(unittest.TestCase):
                 mock.patch.object(state_mod, "load_state", return_value={"last_news": ["из state"]}):
             self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), ["из state"])
 
+    def test_today_state_is_not_previous_day(self):
+        """last_news от сегодняшнего --force-прогона — не прошлый кинодень."""
+        today = NOW.date().isoformat()
+        with mock.patch.object(m.SESSION, "get", side_effect=OSError("offline")), \
+                mock.patch.object(
+                    state_mod,
+                    "load_state",
+                    return_value={"last_news": ["сегодняшняя"], "last_news_date": today},
+                ):
+            self.assertEqual(m.load_previous_news(make_cfg(), NOW.date()), [])
+
 
 class ForecastAndMergeTest(unittest.TestCase):
     """Снимок 12.11: прогноз — не провал, подпись канала не склеивает истории."""

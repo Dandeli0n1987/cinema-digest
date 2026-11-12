@@ -191,6 +191,11 @@ def load_previous_news(cfg: Config, day: dt.date) -> list[str]:
         return from_channel
 
     state = load_state(cfg)
+    # last_news мог оставить сегодняшний прогон с --force: это не «прошлый
+    # кинодень». Сравнение с ним выкинуло бы из поста все сегодняшние новости.
+    if state.get("last_news_date") == day.isoformat():
+        LOG.info("Прошлый кинодень: в state.json только сегодняшние новости")
+        return []
     news = state.get("last_news")
     if isinstance(news, list):
         clean = [str(item).strip() for item in news if str(item).strip()][:5]
