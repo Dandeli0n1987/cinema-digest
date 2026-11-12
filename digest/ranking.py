@@ -414,7 +414,10 @@ def significance_factor(text: str) -> float:
             return TRAILER_DIRECTOR_THEME if not REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
         if ANIMATION_RE.search(lead) and not BIG_ANIMATION_RE.search(lead):
             return NEUTRAL_THEME
-        return NEUTRAL_THEME if REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
+        # Не первый ролик — как кадры и постеры: вечер 12.11 «второй тизер»
+        # «Оружейного барона 2» с весом 1.0 и тремя источниками снова обогнал
+        # первый трейлер «Вершины».
+        return MINOR_THEME if REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
         return MINOR_THEME
     if RECEPTION_RE.search(lead):

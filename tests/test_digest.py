@@ -237,9 +237,9 @@ class ThemeFeedbackTest(unittest.TestCase):
         text = "«Годзилла: Минус ноль» заработала 14,5 млн долларов в первый день проката."
         self.assertEqual(m.significance_factor(text), m.TRAILER_THEME)
 
-    def test_another_trailer_is_neutral(self):
+    def test_another_trailer_is_minor(self):
         text = "Для «Оружейного барона 2» с Николасом Кейджем выпустили новый тизер."
-        self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+        self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
 
     def test_first_and_final_trailers_stay(self):
         self.assertEqual(m.significance_factor("Трейлер «Вершины» — нового фильма Юрия Быкова."), m.TRAILER_THEME)
@@ -259,7 +259,7 @@ class ThemeFeedbackTest(unittest.TestCase):
 
     def test_caps_heading_is_not_a_fact(self):
         text = "ВОТ И НОВЫЙ ПРОВАЛ: новый трейлер фильма «Дети крови и костей» с новым актёрским составом."
-        self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+        self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
         self.assertEqual(m.significance_factor("ЖДЁМ В СЕТИ: «Диггер» завершает прокат, убытки свыше $250 млн."),
                          m.MAJOR_THEME)
 
@@ -275,8 +275,8 @@ class ThemeFeedbackTest(unittest.TestCase):
 
     def test_dubbed_trailer_is_not_new(self):
         self.assertEqual(m.significance_factor("Хавьер Бардем и Пенелопа Крус в дублированном трейлере «Бункера»."),
-                         m.NEUTRAL_THEME)
-        self.assertEqual(m.significance_factor("Трейлер «Бункера» в русском дубляже."), m.NEUTRAL_THEME)
+                         m.MINOR_THEME)
+        self.assertEqual(m.significance_factor("Трейлер «Бункера» в русском дубляже."), m.MINOR_THEME)
 
     def test_recent_news_week_window(self):
         records = [
@@ -338,7 +338,7 @@ class ForecastAndMergeTest(unittest.TestCase):
         shared = cluster("Вышел тизер финала «Эмили в Париже».", 2.0, channel="a", sources=["a", "b"])
         bank = cluster("«Как ограбить банк» получил 53% на Rotten Tomatoes.", 1.8, channel="a",
                        sources=["a", "b"])
-        baron = cluster("Для «Оружейного барона 2» выпустили новый тизер.", 1.0, channel="a")
+        baron = cluster("Вышел первый трейлер «Гаммы».", 1.0, channel="a")
         other = cluster("Сайт AMC рухнул из-за наплыва зрителей.", 0.9, channel="b")
         picked = m.select_top_clusters([shared, bank, baron, other], 3)
         self.assertIn(baron, picked)
