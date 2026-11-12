@@ -72,6 +72,9 @@ from digest.constants import (
     RU_QUOTA_MIN_RU_VIEWS,
     get_msk_now,
 )
+from digest.http import (
+    describe_error,
+)
 from digest.news import (
     ack_updates,
     get_top_channel_news,
@@ -128,6 +131,35 @@ from digest.state import (
 from digest.text import (
     is_duplicate,
 )
+
+
+def guarded(failures: list[str], label: str, func):
+    """Шаг после публикации: сбой пишется в лог и в `failures`, запуск продолжается."""
+    try:
+        return func()
+    except Exception as exc:  # noqa: BLE001
+        LOG.error("После публикации не удалось: %s: %s", label, describe_error(exc))
+        failures.append(label)
+        return None
+
+
+def sync_archive_with_channel(cfg) -> None:
+    channel_posts = fetch_channel_digests(cfg.digest_url, pages=1)
+    if channel_posts:
+        posts = load_archive()
+        changed = sync_with_channel(posts, channel_posts)
+        if changed:
+            save_archive(posts)
+            LOG.info("Архив: сверка с каналом, изменений %s", changed)
+
+
+def send_weekly_summary(cfg, state: dict, today: dt.date) -> None:
+    summary = weekly_summary(state.get("health", []), today)
+    if summary:
+        LOG.info("Сводка здоровья за неделю:\n%s", summary)
+        if send_admin_message(cfg, summary):
+            state["health_report_date"] = today.isoformat()
+            save_state(cfg, state)
 
 
 def log_run_summary(timer, record, news, celebrities, premieres, sent: bool) -> None:
@@ -370,9 +402,16 @@ def main(argv=None) -> int:
 
     timer.mark("публикация и архив")
     message_id = send_to_telegram(cfg, text, collage)
-    ack_updates(cfg, next_offset)
-    state = mark_posted(cfg, today, final_news, health_record=record)
-    append_post(
+    # С этого места пост уже вышел. Любой сбой ниже не должен ронять запуск:
+    # красный запуск даёт ложный алерт «не вышел», а запасной запуск
+    # (state.json не записан) опубликует дайджест второй раз.
+    failures: list[str] = []
+    # Сначала дата публикации — это главная защита от дубля.
+    state = guarded(failures, "запись state.json", lambda: mark_posted(
+        cfg, today, final_news, health_record=record
+    )) or {}
+    guarded(failures, "подтверждение сообщений боту", lambda: ack_updates(cfg, next_offset))
+    guarded(failures, "запись в архив", lambda: append_post(
         build_record(
             cfg,
             day=today,
@@ -385,24 +424,21 @@ def main(argv=None) -> int:
             celebrities=celebrities,
             premieres=premieres,
         )
-    )
+    ))
     # Вчерашние и более ранние посты уже опубликованы в канале вручную:
     # подтягиваем в архив их настоящие ссылки, текст с правками и просмотры.
-    channel_posts = fetch_channel_digests(cfg.digest_url, pages=1)
-    if channel_posts:
-        posts = load_archive()
-        changed = sync_with_channel(posts, channel_posts)
-        if changed:
-            save_archive(posts)
-            LOG.info("Архив: сверка с каналом, изменений %s", changed)
+    guarded(failures, "сверка архива с каналом", lambda: sync_archive_with_channel(cfg))
 
-    if should_send_weekly(state, today):
-        summary = weekly_summary(state.get("health", []), today)
-        if summary:
-            LOG.info("Сводка здоровья за неделю:\n%s", summary)
-            if send_admin_message(cfg, summary):
-                state["health_report_date"] = today.isoformat()
-                save_state(cfg, state)
+    if state and should_send_weekly(state, today):
+        guarded(failures, "сводка здоровья", lambda: send_weekly_summary(cfg, state, today))
+
+    if failures:
+        send_admin_message(
+            cfg,
+            "⚠️ Пост вышел, но не удалось: " + ", ".join(failures)
+            + ". Лог: " + os.getenv("GITHUB_SERVER_URL", "") + "/"
+            + os.getenv("GITHUB_REPOSITORY", "") + "/actions/runs/" + os.getenv("GITHUB_RUN_ID", ""),
+        )
 
     log_run_summary(timer, record, final_news, celebrities, premieres, sent=True)
     LOG.info("Готово")

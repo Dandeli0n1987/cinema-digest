@@ -169,8 +169,9 @@ SIGNIFICANCE_MAJOR = tuple(
         r"\bсмен\w* руководств",
         r"\bпокин\w* (?:пост|студи)",
         r"\bназначен\w* (?:глав|руковод)",
-        r"\bотмен",
-        r"\bзакрыт",
+        # Не «отменный» и не «закрытие фестиваля / закрытый показ».
+        r"\bотмен(?:и[лт]\w*|ён\w*|ен[аоы]?\b|яет\w*|яют\w*|а\b|у\b|е\b)",
+        r"\bзакры(?:л\w*|т[аоы]?\b|вает\w*|вают\w*)",
         r"\bне продл",
         r"\bпрекрат",
         r"\bзамороз",
@@ -182,7 +183,8 @@ SIGNIFICANCE_MAJOR = tuple(
         r"\bскандал",
         r"\bарест",
         r"\bпогиб",
-        r"\bумер",
+        # Не «умеренные сборы».
+        r"\bумер(?:л[аио]?|ш\w*)?\b",
         r"\bскончал",
         r"\bкупил",
         r"\bприобр",
@@ -391,6 +393,9 @@ FRANCHISE_PATTERNS = (
 )
 
 
+QUOTED_RE = re.compile(r"«[^»]*»")
+
+
 def significance_factor(text: str) -> float:
     """Вес темы: 1.6 за крупное событие, 1.4/1.6 за трейлер, 0.5 за минор, 1.0 иначе.
 
@@ -400,9 +405,11 @@ def significance_factor(text: str) -> float:
     Опровержение («отрицает, что сериал отменён») — нейтральная новость.
     """
     lead = theme_lead(text)
+    # Название в «ёлочках» — не событие: «Режиссёр „Провала“ снимет триллер».
+    core = QUOTED_RE.sub("«»", lead)
     if OPINION_RE.search(lead):
         return MINOR_THEME
-    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
+    if any(pattern.search(core) for pattern in SIGNIFICANCE_MAJOR):
         if FORECAST_RE.search(lead):
             return MINOR_THEME
         if DENIAL_RE.search(lead):
@@ -418,7 +425,7 @@ def significance_factor(text: str) -> float:
         # «Оружейного барона 2» с весом 1.0 и тремя источниками снова обогнал
         # первый трейлер «Вершины».
         return MINOR_THEME if REPEAT_TRAILER_RE.search(lead) else TRAILER_THEME
-    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MINOR):
+    if any(pattern.search(core) for pattern in SIGNIFICANCE_MINOR):
         return MINOR_THEME
     if RECEPTION_RE.search(lead):
         return TRAILER_THEME
