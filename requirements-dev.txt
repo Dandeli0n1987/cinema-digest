@@ -1,0 +1,3 @@
+# Инструменты разработки: проверка кода перед тестами (локально и в CI).
+# Запуск: python -m pyflakes main.py digest tools tests
+pyflakes>=3.2,<5

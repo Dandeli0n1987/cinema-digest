@@ -28,29 +28,31 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib
 import logging
 import os
 from pathlib import Path
 
-# Совместимость: всё публичное из пакета доступно как main.<имя>
-# (так им пользуются тесты и tools/snapshot.py).
-from digest.constants import *  # noqa: F401,F403
-from digest.config import *  # noqa: F401,F403
-from digest.http import *  # noqa: F401,F403
-from digest.text import *  # noqa: F401,F403
-from digest.filters import *  # noqa: F401,F403
-from digest.ranking import *  # noqa: F401,F403
-from digest.news import *  # noqa: F401,F403
-from digest.people import *  # noqa: F401,F403
-from digest.premieres import *  # noqa: F401,F403
-from digest.collage import *  # noqa: F401,F403
-from digest.compose import *  # noqa: F401,F403
-from digest.state import *  # noqa: F401,F403
-from digest.publish import *  # noqa: F401,F403
-from digest.archive import *  # noqa: F401,F403
-from digest.weekly import *  # noqa: F401,F403
-from digest.health import *  # noqa: F401,F403
-from digest.recorder import *  # noqa: F401,F403
+# Совместимость: всё публичное из пакета доступно как main.<имя> (так им
+# пользуются тесты и tools/snapshot.py). Раньше это делали строки
+# «from digest.x import *», но pyflakes справедливо считает их неиспользуемыми
+# и прячет за ними опечатки. __getattr__ модуля (PEP 562) ищет имя в пакете
+# только при обращении. Порядок как у прежних импортов: при совпадении имён
+# побеждает модуль, стоящий в списке позже.
+_COMPAT_MODULES = (
+    "constants", "config", "http", "text", "filters", "ranking", "news", "people",
+    "premieres", "collage", "compose", "state", "publish", "archive", "weekly",
+    "health", "recorder",
+)
+
+
+def __getattr__(name: str):
+    if not name.startswith("_"):
+        for module_name in reversed(_COMPAT_MODULES):
+            module = importlib.import_module(f"digest.{module_name}")
+            if name in vars(module):
+                return vars(module)[name]
+    raise AttributeError(f"module 'main' has no attribute {name!r}")
 
 from digest.collage import (
     create_collage,
