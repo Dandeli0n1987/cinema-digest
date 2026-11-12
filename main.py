@@ -10,7 +10,8 @@
     TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, GEMINI_API_KEY, TMDB_API_KEY
 
 Необязательные:
-    TELEGRAM_ADMIN_CHAT_ID  — куда присылать алерты (workflow делает это сам)
+    TELEGRAM_ADMIN_CHAT_ID  — куда присылать алерты (workflow) и сводку здоровья по понедельникам
+    SNAPSHOT_DIR            — сохранить сюда снимок источников запуска (для регрессионных тестов)
     ALLOWED_USER_IDS        — ID пользователей, чьи сообщения считаются новостями
                               (в чате публикации и в личке боту)
     CHANNEL_URLS            — каналы-источники через запятую (имя, @имя или ссылка)
@@ -24,7 +25,10 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import logging
+import os
+from pathlib import Path
 
 # Совместимость: всё публичное из пакета доступно как main.<имя>
 # (так им пользуются тесты и tools/snapshot.py).
@@ -41,6 +45,8 @@ from digest.collage import *  # noqa: F401,F403
 from digest.compose import *  # noqa: F401,F403
 from digest.state import *  # noqa: F401,F403
 from digest.publish import *  # noqa: F401,F403
+from digest.health import *  # noqa: F401,F403
+from digest.recorder import *  # noqa: F401,F403
 
 from digest.collage import (
     create_collage,
@@ -77,10 +83,22 @@ from digest.publish import (
 from digest.ranking import (
     MINOR_THEME,
 )
+from digest.health import (
+    HealthCollector,
+    add_record,
+    send_admin_message,
+    should_send_weekly,
+    weekly_summary,
+)
+from digest.recorder import (
+    SourceRecorder,
+)
 from digest.state import (
     already_posted,
     load_previous_news,
+    load_state,
     mark_posted,
+    save_state,
 )
 from digest.text import (
     is_duplicate,
@@ -102,7 +120,11 @@ def main(argv=None) -> int:
 
     cfg = load_config(force=args.force, dry_run=args.dry_run)
     now = get_msk_now()
+    now_utc = now.astimezone(dt.timezone.utc)
     today = now.date()
+
+    health = HealthCollector()
+    LOG.addHandler(health)
 
     if not cfg.allowed_user_ids:
         LOG.warning(
@@ -114,6 +136,10 @@ def main(argv=None) -> int:
         return 0
 
     LOG.info("Собираем дайджест за %s", today)
+    snapshot_dir = os.getenv("SNAPSHOT_DIR", "").strip()
+    recorder = SourceRecorder(cfg, Path(snapshot_dir), now_utc) if snapshot_dir else None
+    if recorder:
+        recorder.__enter__()
     previous_news = load_previous_news(cfg, today)
     if not previous_news:
         LOG.info("Новостей прошлого кинодня нет — проверять повторы не с чем")
@@ -167,6 +193,7 @@ def main(argv=None) -> int:
 
     user_news, next_offset = get_user_submitted_news(cfg)
     final_news = list(user_news[:3])
+    channel_news: list[str] = []
     if len(final_news) < 3:
         want = 3 - len(final_news)
         for post in get_top_channel_news(
@@ -175,11 +202,23 @@ def main(argv=None) -> int:
             previous_news=previous_news,
             limit=want,
             min_count=max(0, MIN_NEWS - len(final_news)),
+            now_utc=now_utc,
         ):
             if not is_duplicate(post, final_news):
                 final_news.append(post)
+                channel_news.append(post)
             if len(final_news) >= 3:
                 break
+
+    if recorder:
+        recorder.__exit__()
+        run_id = os.getenv("GITHUB_RUN_ID", "")
+        recorder.save(
+            previous_news=previous_news,
+            user_news=user_news[:3],
+            channel_news=channel_news,
+            run_label=f"запуска {run_id}" if run_id else "",
+        )
 
     LOG.info("Новостей: %s", len(final_news))
     for index, item in enumerate(final_news, 1):
@@ -196,14 +235,35 @@ def main(argv=None) -> int:
         raise RuntimeError("Не удалось собрать ни новостей, ни именинников")
 
     text = generate_digest_text(cfg, now, celebrities, final_news, premieres)
+    record = health.record(
+        today, news=len(final_news), people=len(celebrities), premieres=len(premieres)
+    )
+    LOG.info(
+        "Здоровье запуска: писал %s, сбои: %s",
+        record["writer"], ", ".join(record["problems"]) or "нет",
+    )
 
     if cfg.dry_run:
         LOG.info("DRY RUN, публикация пропущена. Текст:\n%s", text)
+        preview = load_state(cfg)
+        add_record(preview, record)
+        LOG.info(
+            "Сводка здоровья (так она выглядела бы сегодня):\n%s",
+            weekly_summary(preview["health"], today),
+        )
         return 0
 
     send_to_telegram(cfg, text, collage)
     ack_updates(cfg, next_offset)
-    mark_posted(cfg, today, final_news)
+    state = mark_posted(cfg, today, final_news, health_record=record)
+
+    if should_send_weekly(state, today):
+        summary = weekly_summary(state.get("health", []), today)
+        if summary:
+            LOG.info("Сводка здоровья за неделю:\n%s", summary)
+            if send_admin_message(cfg, summary):
+                state["health_report_date"] = today.isoformat()
+                save_state(cfg, state)
 
     LOG.info("Готово")
     return 0

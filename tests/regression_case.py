@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import main as m  # noqa: E402
-from digest import compose as compose_mod, state as state_mod  # noqa: E402
+from digest import state as state_mod  # noqa: E402
 
 REGRESSION_DIR = ROOT / "tests" / "regression"
 
@@ -108,17 +108,32 @@ def run_case(case_dir: Path) -> list[str]:
     now_utc = dt.datetime.fromisoformat(meta["captured_at"])
     day = now_utc.astimezone(m.MSK).date()
 
+    # Автоснимки запусков хранят то, что бот видел: прошлый кинодень
+    # (мог прийти и из state.json) и новости, присланные боту.
+    user_news = list(meta.get("user_news", []))[:3]
     with mock.patch.object(m.SESSION, "get", side_effect=fake_session_get(case_dir, meta)), \
             mock.patch.object(state_mod, "load_state", return_value={}):
-        previous_news = m.load_previous_news(cfg, day)
-        return m.get_top_channel_news(
+        if "previous_news" in meta:
+            previous_news = list(meta["previous_news"])
+        else:
+            previous_news = m.load_previous_news(cfg, day)
+        if len(user_news) >= 3:
+            return []
+        picked = m.get_top_channel_news(
             cfg,
-            exclude_news=[],
+            exclude_news=user_news,
             previous_news=previous_news,
-            limit=3,
-            min_count=m.MIN_NEWS,
+            limit=3 - len(user_news),
+            min_count=max(0, m.MIN_NEWS - len(user_news)),
             now_utc=now_utc,
         )
+    chosen = list(user_news)
+    result = []
+    for post in picked:
+        if not m.is_duplicate(post, chosen):
+            chosen.append(post)
+            result.append(post)
+    return result
 
 
 def load_expected(case_dir: Path) -> dict:

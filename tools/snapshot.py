@@ -11,6 +11,12 @@
 Если он неверный — поправьте список «selected» руками (например, вставьте
 начало той новости, которая должна была попасть). Это и есть «эталон».
 
+Снимок конкретного запуска в GitHub Actions (каждый запуск сохраняет то,
+что бот видел, артефактом snapshot-<id> на 30 дней; нужен gh с входом):
+    python tools/snapshot.py --from-run 43123712715
+    python tools/snapshot.py --from-run 43123712715 --name 2026-11-12-weak-post
+Затем поправьте expected.json: впишите правильный выбор и удалите "unverified".
+
 Пересчитать ожидания всех снимков после намеренной правки формулы:
     python tools/snapshot.py --update
 Скрипт покажет, где выбор изменился, — проверьте глазами перед коммитом.
@@ -23,6 +29,8 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -111,6 +119,43 @@ def write_expected(case_dir: Path, selected: list[str], note: str = "") -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def from_run(run_id: str, name: str | None, force: bool) -> int:
+    """Скачивает артефакт snapshot-<run_id> из GitHub Actions в tests/regression/."""
+    gh = shutil.which("gh")
+    if not gh:
+        sys.exit("Нужен GitHub CLI (gh) с выполненным входом: gh auth login")
+    tmp = ROOT / "tests" / "regression" / f".download-{run_id}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    result = subprocess.run(
+        [gh, "run", "download", str(run_id), "-n", f"snapshot-{run_id}", "-D", str(tmp)],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        sys.exit(f"Не удалось скачать снимок запуска {run_id}: {result.stderr.strip()}")
+    meta = json.loads((tmp / "meta.json").read_text(encoding="utf-8"))
+    day = dt.datetime.fromisoformat(meta["captured_at"]).astimezone(m.MSK).strftime("%Y-%m-%d")
+    case_dir = rc.REGRESSION_DIR / (name or f"{day}-run{run_id}")
+    if case_dir.exists():
+        if not force:
+            shutil.rmtree(tmp, ignore_errors=True)
+            sys.exit(f"Снимок {case_dir} уже есть. Другое имя: --name, перезаписать: --force")
+        shutil.rmtree(case_dir)
+    tmp.rename(case_dir)
+    expected = rc.load_expected(case_dir)
+    actual = rc.run_case(case_dir)
+    missing, extra = rc.compare(actual, expected["selected"])
+    print(f"Снимок {case_dir.relative_to(ROOT)} готов. В тот день бот выбрал:")
+    for index, item in enumerate(expected["selected"], 1):
+        print(f"  {index}. {str(item)[:140]}")
+    if missing or extra:
+        print("\nТекущая формула выбрала бы иначе:")
+        for item in actual:
+            print(f"  · {item[:140]}")
+    print("\nВпишите правильный выбор в expected.json и удалите строку \"unverified\".")
+    return 0
+
+
 def update_all() -> int:
     changed = 0
     for case_dir in rc.case_dirs():
@@ -142,6 +187,7 @@ def main() -> int:
     parser.add_argument("--note", default="", help="заметка: чем интересен этот снимок")
     parser.add_argument("--force", action="store_true", help="перезаписать снимок с тем же именем")
     parser.add_argument("--update", action="store_true", help="пересчитать expected.json всех снимков")
+    parser.add_argument("--from-run", metavar="RUN_ID", help="взять снимок запуска GitHub Actions")
     parser.add_argument("-v", "--verbose", action="store_true", help="показать лог отбора")
     args = parser.parse_args()
 
@@ -149,6 +195,8 @@ def main() -> int:
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",
     )
+    if args.from_run:
+        return from_run(args.from_run, args.name, args.force)
     if args.update:
         return update_all()
     capture(args)

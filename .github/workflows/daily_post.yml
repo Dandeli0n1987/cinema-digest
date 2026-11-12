@@ -17,6 +17,10 @@ on:
         description: 'Собрать текст, но не публиковать'
         type: boolean
         default: false
+      rss_urls:
+        description: 'RSS-ленты только для этого запуска (через запятую; пусто — из настроек)'
+        type: string
+        default: ''
 
 # write — чтобы сохранять state.json в ветку state.
 permissions:
@@ -51,7 +55,8 @@ jobs:
       MIN_NEWS_VIEWS: ${{ vars.MIN_NEWS_VIEWS }}
       NEWS_MAX_AGE_HOURS: ${{ vars.NEWS_MAX_AGE_HOURS }}
       CHANNEL_URLS: ${{ vars.CHANNEL_URLS }}
-      RSS_URLS: ${{ vars.RSS_URLS }}
+      # Ручной запуск может подменить ленты — чтобы проверить новые в dry_run.
+      RSS_URLS: ${{ github.event.inputs.rss_urls || vars.RSS_URLS }}
       RU_ACTOR_QUOTA: ${{ vars.RU_ACTOR_QUOTA }}
       RU_QUOTA_MIN_FAME: ${{ vars.RU_QUOTA_MIN_FAME }}
       MIN_ACTOR_FAME: ${{ vars.MIN_ACTOR_FAME }}
@@ -119,6 +124,20 @@ jobs:
 
       - name: Запуск скрипта
         run: python main.py
+        env:
+          SNAPSHOT_DIR: snapshot
+
+      # Что бот видел в этом запуске: страницы каналов, RSS и канала дайджеста.
+      # Если пост вышел слабым — снимок превращается в регрессионный тест:
+      #   python tools/snapshot.py --from-run <id запуска>
+      - name: Снимок источников
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshot-${{ github.run_id }}
+          path: snapshot/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Сохранение состояния в ветку state
         if: success() && env.DRY_RUN != 'true'

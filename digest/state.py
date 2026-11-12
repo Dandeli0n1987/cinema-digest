@@ -14,6 +14,7 @@ from .constants import (
     LOG,
     MSK,
 )
+from .health import add_record
 from .http import (
     SESSION,
     describe_error,
@@ -66,16 +67,21 @@ def already_posted(cfg: Config, day: dt.date) -> bool:
     return False
 
 
-def mark_posted(cfg: Config, day: dt.date, news=None) -> None:
+def save_state(cfg: Config, state: dict) -> None:
+    cfg.state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+
+def mark_posted(cfg: Config, day: dt.date, news=None, health_record=None) -> dict:
+    """Запоминает публикацию (и запись о здоровье запуска); возвращает состояние."""
     state = load_state(cfg)
     state["last_post_date"] = day.isoformat()
     if news:
         state["last_news"] = [str(item) for item in list(news)[:3]]
         state["last_news_date"] = day.isoformat()
-    cfg.state_file.write_text(
-        json.dumps(state, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    if health_record:
+        add_record(state, health_record)
+    save_state(cfg, state)
+    return state
 
 
 def message_date_msk(raw: str) -> dt.date | None:
