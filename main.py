@@ -41,7 +41,7 @@ from pathlib import Path
 # побеждает модуль, стоящий в списке позже.
 _COMPAT_MODULES = (
     "constants", "config", "http", "text", "filters", "ranking", "news", "people",
-    "premieres", "collage", "compose", "state", "publish", "archive", "weekly",
+    "premieres", "collage", "compose", "state", "publish", "archive", "channel", "weekly",
     "health", "recorder",
 )
 
@@ -93,6 +93,11 @@ from digest.archive import (
     append_post,
     build_record,
     load_archive,
+    save_archive,
+    sync_with_channel,
+)
+from digest.channel import (
+    fetch_channel_digests,
 )
 from digest.weekly import (
     WEEKLY_MIN_NEWS,
@@ -131,6 +136,15 @@ def run_weekly(cfg, today: dt.date) -> int:
         return 0
 
     posts = load_archive()
+    # Строки — из канала: туда пост публикуют вручную, иногда с правками.
+    channel_posts = fetch_channel_digests(cfg.digest_url, pages=3)
+    if channel_posts is None:
+        LOG.warning("Неделя: канал не прочитался — беру черновики бота из архива")
+    else:
+        changed = sync_with_channel(posts, channel_posts)
+        LOG.info("Неделя: сверка архива с каналом, изменений %s", changed)
+        if changed and not cfg.dry_run:
+            save_archive(posts)
     items = select_weekly(posts, today)
     LOG.info(
         "Неделя: в архиве постов %s, кандидатов за 7 дней %s, выбрано %s",
@@ -331,6 +345,15 @@ def main(argv=None) -> int:
             premieres=premieres,
         )
     )
+    # Вчерашние и более ранние посты уже опубликованы в канале вручную:
+    # подтягиваем в архив их настоящие ссылки, текст с правками и просмотры.
+    channel_posts = fetch_channel_digests(cfg.digest_url, pages=1)
+    if channel_posts:
+        posts = load_archive()
+        changed = sync_with_channel(posts, channel_posts)
+        if changed:
+            save_archive(posts)
+            LOG.info("Архив: сверка с каналом, изменений %s", changed)
 
     if should_send_weekly(state, today):
         summary = weekly_summary(state.get("health", []), today)

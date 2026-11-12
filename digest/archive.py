@@ -93,6 +93,67 @@ def append_post(record: dict, path: Path | None = None) -> bool:
     return True
 
 
+def save_archive(records: list[dict], path: Path | None = None) -> bool:
+    """Перезаписывает архив целиком (после сверки с каналом)."""
+    path = path or archive_path()
+    try:
+        path.write_text(
+            "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        LOG.warning("Архив: не удалось сохранить: %s", exc)
+        return False
+    return True
+
+
+def sync_with_channel(records: list[dict], channel_posts: list[dict]) -> int:
+    """Дополняет архив тем, что реально вышло в канале. Возвращает число изменений.
+
+    Бот шлёт пост в чат, а в канал его публикуют вручную, иногда с правками.
+    Для записи бота за тот же день сохраняем версию канала в "channel"
+    (текст, новости, ссылку, просмотры) и ставим настоящую ссылку в "url".
+    У записей, заполненных из канала, обновляем просмотры. Дайджест канала
+    за день, которого в архиве нет, добавляем как заполненный из канала.
+    """
+    by_date: dict[str, dict] = {}
+    for post in channel_posts:  # от старых к новым: побеждает последний пост дня
+        by_date[post["date"]] = post
+
+    changed = 0
+    known = set()
+    for record in records:
+        date = record.get("date")
+        post = by_date.get(date)
+        if not post:
+            continue
+        known.add(date)
+        if record.get("backfilled"):
+            if record.get("message_id") == post["message_id"] and record.get("views") != post["views"]:
+                record["views"] = post["views"]
+                changed += 1
+            continue
+        channel = {
+            "message_id": post["message_id"],
+            "url": post["url"],
+            "text": post["text"],
+            "news": post["news"],
+            "views": post["views"],
+        }
+        if record.get("channel") != channel or record.get("url") != post["url"]:
+            record["channel"] = channel
+            record["url"] = post["url"]
+            changed += 1
+
+    for date, post in by_date.items():
+        if date not in known:
+            records.append(post)
+            changed += 1
+    if changed:
+        records.sort(key=lambda record: record.get("published_at", ""))
+    return changed
+
+
 def load_archive(path: Path | None = None, since: dt.date | None = None) -> list[dict]:
     """Все посты архива (битые строки пропускаются), по желанию — начиная с даты."""
     path = path or archive_path()

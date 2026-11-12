@@ -15,7 +15,7 @@ import re
 
 from .constants import LOG, MONTHS_RU
 from .ranking import is_trailer_lead, significance_factor, story_franchise
-from .text import repeat_reason
+from .text import canonical_urls, repeat_reason
 
 WEEKLY_NEWS = 5
 WEEKLY_MIN_NEWS = 3
@@ -82,6 +82,19 @@ def week_range(today: dt.date) -> tuple[dt.date, dt.date]:
     return today - dt.timedelta(days=6), today
 
 
+def matching_news(line_text: str, news: list[dict]) -> dict:
+    """Новость из записи бота, о той же истории, что и строка поста в канале.
+
+    После ручной правки порядок и формулировки могут измениться, поэтому
+    сравниваем по ссылкам и сюжету, а не по номеру строки.
+    """
+    for item in news:
+        text = item.get("text") or ""
+        if canonical_urls(line_text) & canonical_urls(text) or repeat_reason(line_text, [text]):
+            return item
+    return {}
+
+
 def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
     since, until = week_range(today)
     candidates = []
@@ -89,12 +102,26 @@ def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
         date = post.get("date", "")
         if not (since.isoformat() <= date <= until.isoformat()):
             continue
-        lines = extract_news_lines(post.get("text", ""))
         news = post.get("news") or []
-        for index, line in enumerate(lines):
-            item = news[index] if index < len(news) and len(news) == len(lines) else {}
+        channel = post.get("channel") or {}
+        if channel.get("text"):
+            # Пост, опубликованный в канале (с ручными правками), важнее
+            # черновика бота. Веса берём у новости бота о той же истории.
+            lines = extract_news_lines(channel["text"])
+            channel_news = channel.get("news") or []
+            pairs = []
+            for index, line in enumerate(lines):
+                source_text = channel_news[index]["text"] if index < len(channel_news) else plain_text(line)
+                pairs.append((line, source_text, matching_news(source_text, news)))
+        else:
+            lines = extract_news_lines(post.get("text", ""))
+            pairs = [
+                (line, None, news[index] if index < len(news) and len(news) == len(lines) else {})
+                for index, line in enumerate(lines)
+            ]
+        for index, (line, channel_text, item) in enumerate(pairs):
             weight = item.get("weight")
-            text = item.get("text") or plain_text(line)
+            text = channel_text or item.get("text") or plain_text(line)
             candidates.append(
                 {
                     "line": line,
