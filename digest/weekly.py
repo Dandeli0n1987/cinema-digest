@@ -19,6 +19,10 @@ from .text import canonical_urls, repeat_reason
 
 WEEKLY_NEWS = 5
 WEEKLY_MIN_NEWS = 3
+# Пункты сверх WEEKLY_MIN_NEWS — только с весом не ниже порога: лучше 4
+# новости, чем пятая «для количества» (12.11: «LEGO-набор по „Интерстеллару“»,
+# вес 1.0). Порог чуть выше обычной новости (1.0) и ниже трейлера (1.4).
+WEEKLY_MIN_WEIGHT = 1.2
 # Трейлеры — самый частый тип новости, и весят они выше кастинга и интервью.
 # Без ограничения «Главное за неделю» становится подборкой роликов: на архиве
 # 12.11 из пяти пунктов четыре были трейлерами. Оставляем два лучших,
@@ -150,11 +154,25 @@ def select_weekly(posts: list[dict], today: dt.date, count: int = WEEKLY_NEWS) -
         key=lambda item: (item["weight"], len(item["sources"]), item["date"]),
         reverse=True,
     )
+    LOG.info("Неделя: кандидатов %s, лучшие по весу:", len(candidates))
+    for item in candidates[:10]:
+        LOG.info(
+            "  %.2f [%s, %s] %s",
+            item["weight"], item["date"], ", ".join(item["sources"]) or "без источников",
+            item["text"][:90],
+        )
     chosen: list[dict] = []
     franchises: set[str] = set()
     trailers = 0
     for item in candidates:
         if len(chosen) >= count:
+            break
+        if len(chosen) >= WEEKLY_MIN_NEWS and item["weight"] < WEEKLY_MIN_WEIGHT:
+            LOG.info(
+                "Неделя: дальше слабые новости (вес %.2f < %.2f) — выпуск из %s пунктов; "
+                "лучшая из отброшенных: %s",
+                item["weight"], WEEKLY_MIN_WEIGHT, len(chosen), item["text"][:80],
+            )
             break
         reason = repeat_reason(item["text"], [picked["text"] for picked in chosen])
         if reason:

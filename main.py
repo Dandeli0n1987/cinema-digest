@@ -109,6 +109,7 @@ from digest.weekly import (
 )
 from digest.health import (
     HealthCollector,
+    StageTimer,
     add_record,
     send_admin_message,
     should_send_weekly,
@@ -127,6 +128,22 @@ from digest.state import (
 from digest.text import (
     is_duplicate,
 )
+
+
+def log_run_summary(timer, record, news, celebrities, premieres, sent: bool) -> None:
+    """Одна строка-итог: что вышло, кто писал, что сломалось и сколько это заняло."""
+    LOG.info(
+        "Итог запуска: %s; новостей %s, именинников %s (%s), премьер %s; писал %s; "
+        "сбои: %s; время: %s",
+        "пост отправлен" if sent else "dry_run, пост не отправлен",
+        len(news),
+        len(celebrities),
+        ", ".join(person["name"] for person in celebrities) or "нет",
+        len(premieres),
+        record["writer"],
+        ", ".join(record["problems"]) or "нет",
+        timer.summary(),
+    )
 
 
 def run_weekly(cfg, today: dt.date) -> int:
@@ -207,6 +224,8 @@ def main(argv=None) -> int:
         return 0
 
     LOG.info("Собираем дайджест за %s", today)
+    timer = StageTimer()
+    timer.mark("прошлый кинодень и повторы")
     snapshot_dir = os.getenv("SNAPSHOT_DIR", "").strip()
     recorder = SourceRecorder(cfg, Path(snapshot_dir), now_utc) if snapshot_dir else None
     if recorder:
@@ -256,6 +275,7 @@ def main(argv=None) -> int:
         MAX_PREMIERES,
     )
 
+    timer.mark("именинники")
     celebrities = get_birthday_actors(cfg, now)
     LOG.info(
         "Итоговые именинники (%s): %s",
@@ -263,10 +283,12 @@ def main(argv=None) -> int:
         [person["name"] for person in celebrities] or "нет",
     )
 
+    timer.mark("коллаж")
     collage = create_collage(
         [person["photo_url"] for person in celebrities if person.get("photo_url")]
     )
 
+    timer.mark("новости")
     user_news, next_offset = get_user_submitted_news(cfg)
     final_news = list(user_news[:3])
     channel_news: list[str] = []
@@ -298,10 +320,20 @@ def main(argv=None) -> int:
             run_label=f"запуска {run_id}" if run_id else "",
         )
 
-    LOG.info("Новостей: %s", len(final_news))
+    LOG.info("Новостей: %s (прислали боту %s, из каналов %s)", len(final_news), len(user_news[:3]), len(channel_news))
+    details_by_text = {item["text"]: item for item in picked_details}
     for index, item in enumerate(final_news, 1):
-        LOG.info("Итоговая новость %s: %s", index, item[:150])
+        info = details_by_text.get(item)
+        if info:
+            LOG.info(
+                "Итоговая новость %s [%s; вес %.2f = рейтинг %.2f × тема %.2f]: %s",
+                index, ", ".join(info["sources"]), info["weight"], info["score"],
+                info.get("theme") or 0, item[:150],
+            )
+        else:
+            LOG.info("Итоговая новость %s [прислали боту]: %s", index, item[:150])
 
+    timer.mark("премьеры")
     premieres = get_daily_premieres(cfg, now)
     LOG.info(
         "Премьеры дня (%s): %s",
@@ -312,6 +344,7 @@ def main(argv=None) -> int:
     if not final_news and not celebrities and not premieres:
         raise RuntimeError("Не удалось собрать ни новостей, ни именинников")
 
+    timer.mark("текст поста")
     text = generate_digest_text(cfg, now, celebrities, final_news, premieres)
     record = health.record(
         today, news=len(final_news), people=len(celebrities), premieres=len(premieres)
@@ -322,6 +355,7 @@ def main(argv=None) -> int:
     )
 
     if cfg.dry_run:
+        log_run_summary(timer, record, final_news, celebrities, premieres, sent=False)
         LOG.info("DRY RUN, публикация пропущена. Текст:\n%s", text)
         LOG.info(
             "Архив: в dry_run не пишется; в нём уже постов: %s", len(load_archive())
@@ -334,6 +368,7 @@ def main(argv=None) -> int:
         )
         return 0
 
+    timer.mark("публикация и архив")
     message_id = send_to_telegram(cfg, text, collage)
     ack_updates(cfg, next_offset)
     state = mark_posted(cfg, today, final_news, health_record=record)
@@ -369,6 +404,7 @@ def main(argv=None) -> int:
                 state["health_report_date"] = today.isoformat()
                 save_state(cfg, state)
 
+    log_run_summary(timer, record, final_news, celebrities, premieres, sent=True)
     LOG.info("Готово")
     return 0
 

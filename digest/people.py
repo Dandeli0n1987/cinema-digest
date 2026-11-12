@@ -363,6 +363,37 @@ def person_role(details: dict) -> str:
     return female if details.get("gender") == 1 else male
 
 
+CYRILLIC_RE = re.compile(r"[а-яё]", re.IGNORECASE)
+PATRONYMIC_RE = re.compile(r"(?:ович|евич|ьич|ич|овна|евна|ична|инична)$", re.IGNORECASE)
+
+
+def strip_patronymic(name: str) -> str:
+    """«Виктор Иванович Сухоруков» → «Виктор Сухоруков»: в посте все без отчества."""
+    words = name.split()
+    if len(words) == 3 and PATRONYMIC_RE.search(words[1]) and CYRILLIC_RE.search(words[1]):
+        return f"{words[0]} {words[2]}"
+    return name
+
+
+def choose_display_name(wikidata_name: str, tmdb_name: str, aliases) -> tuple[str, str]:
+    """Имя для поста и откуда оно взято.
+
+    Русское имя из Wikidata — то же, что в заголовке статьи ru-wiki
+    («Густаф Скарсгард», «Стэнли Туччи»). Псевдонимы TMDB — сборная солянка
+    транслитераций («Густаф Скашгорд», «Стенли Туччи»), раньше бот брал первый
+    кириллический из них и портил имена. Теперь порядок: Wikidata → русское
+    имя TMDB → первый кириллический псевдоним → что есть.
+    """
+    if wikidata_name and CYRILLIC_RE.search(wikidata_name):
+        return strip_patronymic(wikidata_name), "Wikidata"
+    if tmdb_name and CYRILLIC_RE.search(tmdb_name):
+        return strip_patronymic(tmdb_name), "TMDB"
+    for alias in aliases or []:
+        if CYRILLIC_RE.search(alias):
+            return strip_patronymic(alias.strip()), "псевдоним TMDB"
+    return (tmdb_name or wikidata_name).strip(), "TMDB" if tmdb_name else "Wikidata"
+
+
 def fetch_tmdb_actor(
     cfg: Config,
     query: str,
@@ -445,15 +476,14 @@ def fetch_tmdb_actor(
 
         person, details, popularity = chosen
 
-        display_name = person.get("name", name)
-        if not re.search(r"[а-яё]", display_name, re.IGNORECASE) and re.search(
-            r"[а-яё]", name, re.IGNORECASE
-        ):
-            display_name = name
-        for alias in details.get("also_known_as") or []:
-            if re.search(r"[а-яё]", alias, re.IGNORECASE):
-                display_name = alias
-                break
+        tmdb_name = person.get("name") or ""
+        display_name, name_source = choose_display_name(
+            name, tmdb_name, details.get("also_known_as") or []
+        )
+        if display_name != tmdb_name:
+            LOG.info(
+                "Имя: «%s» (%s), в TMDB «%s»", display_name, name_source, tmdb_name or "—"
+            )
 
         movies = pick_films(
             details.get("movie_credits") or {},
@@ -923,7 +953,13 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
             try:
                 person = future.result()
             except Exception as exc:  # noqa: BLE001
-                LOG.debug("Ошибка обработки кандидата: %s", describe_error(exc))
+                # Раньше это был DEBUG и сбой не попадал в лог: кандидат
+                # пропадал молча. WARNING видит и лог, и сводка здоровья.
+                LOG.warning(
+                    "TMDB: ошибка обработки кандидата %s: %s",
+                    futures[future].get("name"),
+                    describe_error(exc),
+                )
                 continue
             if person:
                 people.append(person)

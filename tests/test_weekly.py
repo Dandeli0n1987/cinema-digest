@@ -107,6 +107,24 @@ class SelectTest(unittest.TestCase):
         self.assertNotIn("Кинодень", text)
         self.assertNotIn("Новостной дайджест", text)
 
+    def test_weak_news_not_used_as_filler(self):
+        """12.11: «LEGO-набор по „Интерстеллару“» (вес 1.0) пятым пунктом «для количества»."""
+        posts = [bot_post("2026-11-12", [
+            "Netflix отменил сериал «Дельта» после второго сезона.",
+            "Умер режиссёр Анатолий Петров, автор «Зимнего сада».",
+            "Warner Bros. уволила главу DC Studios Джона Смита.",
+            "Фильм «Омега» собрал 40 млн долларов в первый уикенд.",
+            "LEGO набор по фильму «Интерстеллар» в разработке.",
+        ], [3.0, 2.9, 2.8, 1.5, 1.0])]
+        texts = [item["text"] for item in weekly.select_weekly(posts, SUNDAY)]
+        self.assertEqual(len(texts), 4)
+        self.assertNotIn("LEGO набор по фильму «Интерстеллар» в разработке.", texts)
+
+    def test_first_three_kept_even_if_weak(self):
+        posts = [bot_post("2026-11-12", ["Новость «А».", "Новость «Б».", "Новость «В».", "Новость «Г»."],
+                          [1.0, 0.9, 0.8, 0.7])]
+        self.assertEqual(len(weekly.select_weekly(posts, SUNDAY)), 3)
+
     def test_span_across_months(self):
         self.assertEqual(weekly.span_label(dt.date(2026, 11, 27), dt.date(2026, 12, 3)), "27 ноября – 3 декабря")
 

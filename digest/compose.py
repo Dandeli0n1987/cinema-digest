@@ -482,7 +482,10 @@ def _llm_attempt(cfg, caller, prompt, now, selected_news, celebrities, premieres
         return None, None
     lines, reasons = parse_llm_news(text, selected_news)
     if reasons:
+        LOG.info("Ответ модели, который отбракован:\n%s", text.strip()[:1500])
         return None, reasons
+    for index, (line, source) in enumerate(zip(lines, selected_news), 1):
+        LOG.info("Пересказ %s: %s ← %s", index, re.sub(r"<[^>]+>", "", line)[:120], source[:80])
     digest = build_digest(now, lines, celebrities, premieres)
     length = visible_length(digest)
     if length > 1024:

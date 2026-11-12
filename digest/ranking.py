@@ -69,16 +69,20 @@ def borrow_link(best: dict, posts: list[dict]) -> str:
 
     # Сначала адрес статьи самого представителя (RSS): текст взят оттуда.
     # Потом ссылки из текстов соседей, потом адреса их статей.
-    links = [article_link(best)]
-    links += [story_link(post["text"]) for post in posts if post is not best]
-    links += [article_link(post) for post in posts if post is not best]
-    links = [url for url in links if url]
+    others = [post for post in posts if post is not best]
+    links = [(article_link(best), f"адрес статьи {best['channel']}")]
+    links += [(story_link(post["text"]), f"из текста {post['channel']}") for post in others]
+    links += [(article_link(post), f"адрес статьи {post['channel']}") for post in others]
+    links = [(url, source) for url, source in links if url]
     if not links:
+        LOG.info("Ссылка: нет ни в одном пересказе — «%s»", text[:70])
         return text
     if is_trailer_lead(text):
         # Для трейлера ролик важнее статьи о нём (сортировка устойчивая).
-        links.sort(key=lambda url: "youtu" not in url)
-    return attach_link(text, links[0])
+        links.sort(key=lambda item: "youtu" not in item[0])
+    url, source = links[0]
+    LOG.info("Ссылка: %s (%s) — «%s»", url, source, text[:70])
+    return attach_link(text, url)
 
 
 def cluster_stories(posts: list[dict]) -> list[dict]:

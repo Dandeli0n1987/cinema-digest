@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import re
+import time
 from collections import Counter
 
 from .config import Config
@@ -74,6 +75,35 @@ class HealthCollector(logging.Handler):
             "writer": self.writer or "неизвестно",
             "problems": sorted(self.problems),
         }
+
+
+class StageTimer:
+    """Время по этапам запуска: где бот тратит минуты, видно в логе и итоге."""
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.stages: list[tuple[str, float]] = []
+        self._current: tuple[str, float] | None = None
+
+    def mark(self, name: str) -> None:
+        """Закрывает текущий этап и начинает новый."""
+        self.finish()
+        LOG.info("── Этап: %s", name)
+        self._current = (name, time.monotonic())
+
+    def finish(self) -> None:
+        if self._current:
+            name, began = self._current
+            seconds = time.monotonic() - began
+            self.stages.append((name, seconds))
+            LOG.info("── Этап «%s» занял %.1f с", name, seconds)
+            self._current = None
+
+    def summary(self) -> str:
+        self.finish()
+        total = time.monotonic() - self.started
+        parts = ", ".join(f"{name} {seconds:.1f} с" for name, seconds in self.stages)
+        return f"{parts}; всего {total:.1f} с" if parts else f"всего {total:.1f} с"
 
 
 def add_record(state: dict, record: dict) -> None:

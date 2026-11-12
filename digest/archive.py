@@ -141,6 +141,10 @@ def sync_with_channel(records: list[dict], channel_posts: list[dict]) -> int:
         known.add(date)
         if record.get("backfilled"):
             if record.get("message_id") == post["message_id"] and record.get("views") != post["views"]:
+                LOG.info(
+                    "Архив: %s — просмотры %s → %s",
+                    date, (record.get("views") or {}).get("count"), post["views"].get("count"),
+                )
                 record["views"] = post["views"]
                 changed += 1
             continue
@@ -152,12 +156,17 @@ def sync_with_channel(records: list[dict], channel_posts: list[dict]) -> int:
             "views": post["views"],
         }
         if record.get("channel") != channel or record.get("url") != post["url"]:
+            LOG.info(
+                "Архив: %s — версия из канала %s (новостей %s, просмотров %s)",
+                date, post["url"], len(post["news"]), post["views"].get("count"),
+            )
             record["channel"] = channel
             record["url"] = post["url"]
             changed += 1
 
     for date, post in by_date.items():
         if date not in known:
+            LOG.info("Архив: %s — дня не было, добавлен пост канала %s", date, post["url"])
             records.append(post)
             changed += 1
     if changed:
