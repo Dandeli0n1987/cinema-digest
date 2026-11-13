@@ -7,3 +7,5 @@ venv/
 snapshot/
 tests/regression/.download-*/
 archive.jsonl
+nav_state.json
+nav_state.json.tmp

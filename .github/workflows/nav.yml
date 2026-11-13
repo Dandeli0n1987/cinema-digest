@@ -1,0 +1,159 @@
+name: Navigation
+
+# Навигация «Киновестника»: бот читает канал (t.me/s, не getUpdates) и обновляет
+# оглавления рубрик и закреп. Подробности и правка рубрик — в README
+# («Навигация канала») и в nav_config.json.
+#
+# Предохранители:
+# - запуск по расписанию ничего не делает, пока в Settings → Variables не задана
+#   NAV_SCHEDULE=true. Пока идёт проверка на тестовом канале, запускай кнопкой;
+# - без переменной NAV_CHANNEL бот не публикует (dry_run работает и без неё):
+#   настоящий канал включается явным значением NAV_CHANNEL=@vestnikkino.
+#
+# Расписание GitHub на бесплатном тарифе опаздывает на часы — для навигации это
+# допустимо. Тот же concurrency, что у дайджеста: оба workflow пишут в ветку state.
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Прочитать канал и показать тексты в логе, ничего не публиковать'
+        type: boolean
+        default: false
+      full_scan:
+        description: 'Пролистать канал целиком (увидеть удалённые и отредактированные старые посты)'
+        type: boolean
+        default: false
+
+# write — чтобы сохранять nav_state.json в ветку state.
+permissions:
+  contents: write
+
+concurrency:
+  group: cinema-digest
+  cancel-in-progress: false
+
+jobs:
+  navigation:
+    if: github.event_name == 'workflow_dispatch' || vars.NAV_SCHEDULE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+      NAV_CHANNEL: ${{ vars.NAV_CHANNEL }}
+      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+      FULL_SCAN: ${{ github.event.inputs.full_scan || 'false' }}
+      NAV_STATE_FILE: nav_state.json
+      TZ: Europe/Moscow
+
+    steps:
+      - name: Скачивание кода
+        uses: actions/checkout@v7
+
+      - name: Установка Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Установка библиотек
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Проверка настроек
+        run: |
+          if [ "$DRY_RUN" != "true" ]; then
+            for name in TELEGRAM_BOT_TOKEN NAV_CHANNEL; do
+              if [ -z "${!name}" ]; then
+                echo "::error::Не задано $name (для публикации нужны секрет TELEGRAM_BOT_TOKEN и переменная NAV_CHANNEL)"
+                exit 1
+              fi
+            done
+          fi
+          echo "Канал: ${NAV_CHANNEL:-по умолчанию из nav_config.json (только dry_run)}, dry_run=$DRY_RUN, full_scan=$FULL_SCAN"
+
+      - name: Проверка кода (pyflakes)
+        run: python -m pyflakes main.py nav.py digest tools tests
+
+      # Тесты не ходят в сеть. Секреты и канал обнулены, чтобы тест случайно
+      # ничего не отправил.
+      - name: Тесты
+        env:
+          TELEGRAM_BOT_TOKEN: ''
+          TELEGRAM_ADMIN_CHAT_ID: ''
+          NAV_CHANNEL: ''
+          GEMINI_API_KEY: ''
+          TMDB_API_KEY: ''
+          YANDEX_API_KEY: ''
+          YANDEX_FOLDER_ID: ''
+          HEALTHCHECK_URL: ''
+        run: python -m unittest discover -s tests -v
+
+      # Состояние (nav_state.json) лежит в ветке state рядом с state.json дайджеста.
+      - name: Восстановление состояния из ветки state
+        run: |
+          if ! git fetch --depth=1 origin state 2>/dev/null; then
+            echo "Ветки state ещё нет — навигация начнёт с чистого состояния"
+            exit 0
+          fi
+          if git show "FETCH_HEAD:nav_state.json" > "$RUNNER_TEMP/nav_state.json" 2>/dev/null; then
+            mv "$RUNNER_TEMP/nav_state.json" nav_state.json
+            echo "nav_state.json взят из ветки state ($(wc -c < nav_state.json) байт)"
+          else
+            echo "nav_state.json в ветке state нет — начинаем с чистого состояния"
+          fi
+
+      - name: Запуск навигации
+        run: python nav.py
+
+      # always(): бот сохраняет файл после каждого созданного сообщения. Если
+      # запуск упал на середине, номера уже созданных оглавлений всё равно нужно
+      # запомнить, иначе следующий запуск создаст их заново.
+      - name: Сохранение состояния в ветку state
+        if: always() && env.DRY_RUN != 'true'
+        run: |
+          if [ ! -s nav_state.json ]; then
+            echo "nav_state.json пустой или не создан — сохранять нечего"
+            exit 0
+          fi
+          cp nav_state.json "$RUNNER_TEMP/nav_state.json"
+          cd "$RUNNER_TEMP"
+          rm -rf state-repo
+          git init -q state-repo
+          cd state-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth=1 origin state 2>/dev/null; then
+            git checkout -q -b state FETCH_HEAD
+          else
+            git checkout -q --orphan state
+          fi
+          cp "$RUNNER_TEMP/nav_state.json" nav_state.json
+          git add nav_state.json
+          if git diff --cached --quiet; then
+            echo "Состояние навигации не изменилось"
+            exit 0
+          fi
+          git commit -q -m "nav-state: $(date +%F-%H%M)"
+          git push -q origin state
+          echo "nav_state.json сохранён в ветку state"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Алерт при падении
+        if: failure()
+        run: |
+          if [ -z "$TELEGRAM_ADMIN_CHAT_ID" ]; then
+            echo "TELEGRAM_ADMIN_CHAT_ID не задан, алерт пропущен"
+            exit 0
+          fi
+          curl -sS -o /dev/null -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_ADMIN_CHAT_ID}" \
+            --data-urlencode "text=❌ Навигация не обновилась. Лог: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            || true

@@ -91,6 +91,59 @@ def parse_post(block: str, channel: str = "") -> dict | None:
     }
 
 
+# Текст самого поста. У ответа («Кино на вечер» в ответ на 🚀) выше лежит цитата
+# с классом js-message_reply_text, её брать нельзя: она чужая.
+OWN_TEXT_RE = re.compile(r'<div class="tgme_widget_message_text js-message_text[^"]*"[^>]*>(.*?)</div>', re.DOTALL)
+INNER_TEXT_TAG_RE = re.compile(r'^\s*<div class="tgme_widget_message_text[^"]*"[^>]*>', re.DOTALL)
+
+
+def parse_any_post(block: str) -> dict | None:
+    """Любой пост канала из блока веб-превью: и с текстом, и без него.
+
+    В отличие от `parse_post`, не отбирает «Кинодень»: навигации нужны все
+    посты, чтобы не терять те, у которых на странице нет текста. Служебные
+    сообщения («Channel created», «pinned a photo») помечены `service`.
+    """
+    post = POST_RE.search(block)
+    if not post:
+        return None
+    channel, message_id = post.group(1), int(post.group(2))
+    time_match = TIME_RE.search(block)
+    published = None
+    if time_match:
+        published = dt.datetime.fromisoformat(time_match.group(1).replace("Z", "+00:00"))
+    text_match = OWN_TEXT_RE.search(block)
+    raw = INNER_TEXT_TAG_RE.sub("", text_match.group(1), count=1).strip() if text_match else ""
+    views_match = VIEWS_RE.search(block)
+    return {
+        "message_id": message_id,
+        "url": f"https://t.me/{channel}/{message_id}",
+        "published_at": published.astimezone(dt.timezone.utc).replace(microsecond=0).isoformat()
+        if published
+        else None,
+        "date": published.astimezone(MSK).date().isoformat() if published else None,
+        "has_text": bool(raw),
+        "text_html": raw or None,
+        # «Please open Telegram to view this post»: так выглядят посты нового редактора
+        "unsupported": "message_media_not_supported" in block and not raw,
+        # альбом на странице — один блок с номером первого сообщения
+        "album": "tgme_widget_message_grouped_wrap" in block,
+        "service": "service_message" in block,
+        "views": parse_views(views_match.group(1)) if views_match else None,
+    }
+
+
+def parse_any_page(page_html: str) -> tuple[list[dict], str | None]:
+    """Все посты страницы (от старых к новым) и id для перехода на предыдущую (before=)."""
+    posts = []
+    for block in page_html.split("tgme_widget_message_wrap")[1:]:
+        post = parse_any_post(block)
+        if post:
+            posts.append(post)
+    prev = PREV_RE.search(page_html)
+    return posts, prev.group(1) if prev else None
+
+
 def parse_page(page_html: str) -> tuple[list[dict], str | None]:
     """Дайджесты со страницы и id для перехода на предыдущую (before=)."""
     posts = []
@@ -100,6 +153,44 @@ def parse_page(page_html: str) -> tuple[list[dict], str | None]:
             posts.append(post)
     prev = PREV_RE.search(page_html)
     return posts, prev.group(1) if prev else None
+
+
+def fetch_all_posts(
+    channel_url: str,
+    *,
+    is_known=None,
+    min_pages: int = 2,
+    max_pages: int = 60,
+    pause: float = 1.0,
+) -> tuple[list[dict], bool] | None:
+    """Все посты канала с t.me/s, от новых страниц к старым.
+
+    Листает назад, пока страница содержит хоть один неизвестный пост
+    (`is_known(post)` ложно); минимум `min_pages` страниц читается всегда, чтобы
+    увидеть правки свежих постов. Без `is_known` читает канал до конца.
+    Возвращает (посты, дошли_до_начала_канала); None — если первая страница не прочиталась.
+    """
+    found: dict[int, dict] = {}
+    url = channel_url
+    for page in range(max_pages):
+        try:
+            response = SESSION.get(url, timeout=20)
+            response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("Навигация: не удалось прочитать страницу канала: %s", describe_error(exc))
+            return (list(found.values()), False) if found else None
+        posts, before = parse_any_page(response.text)
+        for post in posts:
+            found[post["message_id"]] = post
+        if not before:
+            return list(found.values()), True
+        if is_known and page + 1 >= min_pages and all(is_known(post) for post in posts):
+            return list(found.values()), False
+        url = f"{channel_url}?before={before}"
+        if pause:
+            time.sleep(pause)
+    LOG.warning("Навигация: канал не закончился за %s страниц, остановился", max_pages)
+    return list(found.values()), False
 
 
 def fetch_channel_digests(channel_url: str, pages: int = 3, pause: float = 1.0) -> list[dict] | None:
