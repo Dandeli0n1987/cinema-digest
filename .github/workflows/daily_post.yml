@@ -173,31 +173,42 @@ jobs:
           fi
           cp state.json "$RUNNER_TEMP/state.json"
           if [ -s archive.jsonl ]; then cp archive.jsonl "$RUNNER_TEMP/archive.jsonl"; fi
-          cd "$RUNNER_TEMP"
-          rm -rf state-repo
-          git init -q state-repo
-          cd state-repo
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch -q --depth=1 origin state 2>/dev/null; then
-            git checkout -q -b state FETCH_HEAD
-          else
-            git checkout -q --orphan state
-          fi
-          cp "$RUNNER_TEMP/state.json" state.json
-          git add state.json
-          if [ -s "$RUNNER_TEMP/archive.jsonl" ]; then
-            cp "$RUNNER_TEMP/archive.jsonl" archive.jsonl
-            git add archive.jsonl
-          fi
-          if git diff --cached --quiet; then
-            echo "Состояние и архив не изменились"
-            exit 0
-          fi
-          git commit -q -m "state: $(date +%F)"
-          git push -q origin state
-          echo "state.json и archive.jsonl сохранены в ветку state"
+          # В ветку state пишет и навигация (свой workflow, своя очередь). Если она
+          # успела запушить раньше, push отклоняется: берём свежую ветку и повторяем.
+          # Файлы разные, поэтому конфликтов содержимого не бывает.
+          for attempt in 1 2 3 4; do
+            cd "$RUNNER_TEMP"
+            rm -rf state-repo
+            git init -q state-repo
+            cd state-repo
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            if git fetch -q --depth=1 origin state 2>/dev/null; then
+              git checkout -q -b state FETCH_HEAD
+            else
+              git checkout -q --orphan state
+            fi
+            cp "$RUNNER_TEMP/state.json" state.json
+            git add state.json
+            if [ -s "$RUNNER_TEMP/archive.jsonl" ]; then
+              cp "$RUNNER_TEMP/archive.jsonl" archive.jsonl
+              git add archive.jsonl
+            fi
+            if git diff --cached --quiet; then
+              echo "Состояние и архив не изменились"
+              exit 0
+            fi
+            git commit -q -m "state: $(date +%F)"
+            if git push -q origin state; then
+              echo "state.json и archive.jsonl сохранены в ветку state"
+              exit 0
+            fi
+            echo "Push в state отклонён (ветку обновил другой запуск), попытка $attempt — повторяю"
+            sleep $((attempt * 5))
+          done
+          echo "::error::Не удалось сохранить state.json в ветку state после 4 попыток"
+          exit 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

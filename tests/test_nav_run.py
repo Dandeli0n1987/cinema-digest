@@ -378,6 +378,54 @@ class ChannelStateTests(NavRunTestCase):
         self.assertEqual(raw["version"], 1)
 
 
+class ReviewFixTests(NavRunTestCase):
+    """Правки после проверки кода: закреп до успеха, массовое «удаление», счётчик правок."""
+
+    def test_failed_pin_is_retried_next_run(self):
+        real_call = self.telegram.__call__
+
+        def pin_fails(url, **kwargs):
+            if url.endswith("/pinChatMessage"):
+                return FakeTelegram.reply(400, {"ok": False, "description": "Bad Request: not enough rights"})
+            return real_call(url, **kwargs)
+
+        with mock.patch.object(nav_publish, "post_request", pin_fails):
+            result = self.run_nav()
+        self.assertEqual(result.errors, 1)
+        self.assertFalse(self.state()["messages"]["pinned"])
+        pin_id = self.state()["messages"]["pin"]
+        self.telegram.calls.clear()
+        result = self.run_nav()
+        self.assertEqual(result.errors, 0)
+        self.assertEqual(self.telegram.count("pinChatMessage"), 1)
+        self.assertEqual(self.telegram.count("sendMessage"), 0)  # закреп не создаётся заново
+        self.assertEqual(self.state()["messages"]["pin"], pin_id)
+        self.assertTrue(self.state()["messages"]["pinned"])
+
+    def test_mass_disappearance_does_not_delete_posts(self):
+        self.run_nav()
+        before = self.state()["posts"]
+        self.telegram.calls.clear()
+        # «пропала» пятая часть постов сразу — так выглядит поломка разбора, а не удаление руками
+        for key in sorted(before, key=int)[: len(before) // 5]:
+            self.channel.remove_post(int(key))
+        self.run_nav(full_scan=True)
+        self.assertEqual(set(self.state()["posts"]), set(before))
+        self.assertTrue(any("похоже на сбой разбора" in line for line in self.logs))
+        self.assertEqual(self.telegram.count("editMessageText"), 0)
+
+    def test_unchanged_text_is_not_counted_as_edit(self):
+        self.run_nav()
+        title = "Киноэссе"
+        # хеш устарел, а текст в Telegram тот же: Telegram ответит «message is not modified»
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        state["channels"]["vestnikkino"]["hashes"]["indexes"][title][0] = "устарел"
+        self.state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        result = self.run_nav()
+        self.assertEqual(result.edited, 0)
+        self.assertEqual(result.errors, 0)
+
+
 class ParseAnyPostTests(unittest.TestCase):
     def test_reply_preview_is_not_taken_as_post_text(self):
         block = (

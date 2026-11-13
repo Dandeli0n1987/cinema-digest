@@ -12,7 +12,10 @@ name: Navigation
 #   Пример для проверки: NAV_CHANNEL=@TestArchive1198 (тестовый канал).
 #
 # Расписание GitHub на бесплатном тарифе опаздывает на часы — для навигации это
-# допустимо. Тот же concurrency, что у дайджеста: оба workflow пишут в ветку state.
+# допустимо. Очередь (concurrency) своя, не общая с дайджестом: GitHub держит в
+# группе только один ожидающий запуск и отменяет его, когда приходит следующий.
+# В общей группе запуск навигации по расписанию мог бы отменить ждущий дайджест.
+# Оба workflow пишут в ветку state (разные файлы) и при отказе push повторяют его.
 on:
   schedule:
     - cron: '17 */6 * * *'
@@ -32,7 +35,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: cinema-digest
+  group: cinema-digest-nav
   cancel-in-progress: false
 
 jobs:
@@ -122,27 +125,37 @@ jobs:
             exit 0
           fi
           cp nav_state.json "$RUNNER_TEMP/nav_state.json"
-          cd "$RUNNER_TEMP"
-          rm -rf state-repo
-          git init -q state-repo
-          cd state-repo
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if git fetch -q --depth=1 origin state 2>/dev/null; then
-            git checkout -q -b state FETCH_HEAD
-          else
-            git checkout -q --orphan state
-          fi
-          cp "$RUNNER_TEMP/nav_state.json" nav_state.json
-          git add nav_state.json
-          if git diff --cached --quiet; then
-            echo "Состояние навигации не изменилось"
-            exit 0
-          fi
-          git commit -q -m "nav-state: $(date +%F-%H%M)"
-          git push -q origin state
-          echo "nav_state.json сохранён в ветку state"
+          # Дайджест пишет в ту же ветку state (свои файлы). Если он успел запушить
+          # раньше, push отклоняется: берём свежую ветку и повторяем.
+          for attempt in 1 2 3 4; do
+            cd "$RUNNER_TEMP"
+            rm -rf state-repo
+            git init -q state-repo
+            cd state-repo
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            if git fetch -q --depth=1 origin state 2>/dev/null; then
+              git checkout -q -b state FETCH_HEAD
+            else
+              git checkout -q --orphan state
+            fi
+            cp "$RUNNER_TEMP/nav_state.json" nav_state.json
+            git add nav_state.json
+            if git diff --cached --quiet; then
+              echo "Состояние навигации не изменилось"
+              exit 0
+            fi
+            git commit -q -m "nav-state: $(date +%F-%H%M)"
+            if git push -q origin state; then
+              echo "nav_state.json сохранён в ветку state"
+              exit 0
+            fi
+            echo "Push в state отклонён (ветку обновил другой запуск), попытка $attempt — повторяю"
+            sleep $((attempt * 5))
+          done
+          echo "::error::Не удалось сохранить nav_state.json в ветку state после 4 попыток"
+          exit 1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

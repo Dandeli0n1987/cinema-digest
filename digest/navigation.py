@@ -25,6 +25,11 @@ LEADING_JUNK_RE = re.compile(r"^[^\w«\"“„(]+")
 QUOTED_RE = re.compile(r'«([^»]+)»|"([^"]+)"|“([^”]+)”')
 TITLE_EDGE = " \t:;,.–—-"
 FIRST_LINE_LIMIT = 200
+# Полный проход считает удалёнными посты, которых нет на страницах. Если таких
+# вдруг много, это скорее поломка разбора t.me/s (вёрстка, неполная выдача),
+# чем удаление руками: строки не трогаем и предупреждаем админа.
+MASS_DELETE_MIN = 5
+MASS_DELETE_SHARE = 0.1
 
 
 @lru_cache(maxsize=None)
@@ -225,7 +230,16 @@ def merge_posts(records: dict, posts: list[dict], config: dict, *, full_scan: bo
         records[key] = new
         changed.append(post["message_id"])
     if full_scan:
-        for key in sorted(set(records) - seen, key=int):
+        missing = sorted(set(records) - seen, key=int)
+        limit = max(MASS_DELETE_MIN, int(len(records) * MASS_DELETE_SHARE))
+        if len(missing) > limit:
+            LOG.warning(
+                "Навигация: полный проход не нашёл %s постов из %s (порог %s) — похоже на сбой разбора "
+                "t.me/s, а не на удаление; строки не убираю. Первые: №%s",
+                len(missing), len(records), limit, ", №".join(missing[:10]),
+            )
+            return changed
+        for key in missing:
             LOG.info("Навигация: пост №%s удалён из канала, строку убираю", key)
             del records[key]
             changed.append(int(key))

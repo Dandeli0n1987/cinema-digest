@@ -71,7 +71,7 @@ class NavResult:
 def new_channel_state() -> dict:
     return {
         "posts": {},
-        "messages": {"pin": None, "indexes": {}},
+        "messages": {"pin": None, "pinned": False, "indexes": {}},
         "hashes": {"pin": "", "indexes": {}},
         "last_full_scan": None,
         "notified": [],
@@ -157,14 +157,11 @@ class _Run:
                         )
                         ids[slot] = self.publisher.send(text)
                         self.result.created += 1
-                    else:
+                    elif outcome == "edited":
                         self.result.edited += 1
-                        LOG.info(
-                            "Навигация: оглавление %s (сообщение №%s) %s: текст изменился",
-                            label,
-                            ids[slot],
-                            "отредактировано" if outcome == "edited" else "уже актуально",
-                        )
+                        LOG.info("Навигация: оглавление %s (сообщение №%s) отредактировано: текст изменился", label, ids[slot])
+                    else:
+                        LOG.info("Навигация: оглавление %s (сообщение №%s) уже актуально", label, ids[slot])
                     hashes[slot] = digest
                 else:
                     message_id = self.publisher.send(text)
@@ -188,27 +185,36 @@ class _Run:
 
     def publish_pin(self, text: str) -> None:
         digest = _digest(text)
-        pin_id = self.chan["messages"]["pin"]
+        messages = self.chan["messages"]
+        pin_id = messages["pin"]
         try:
             if pin_id is None:
                 pin_id = self.publisher.send(text)
-                self.chan["messages"]["pin"] = pin_id
+                messages["pin"] = pin_id
+                messages["pinned"] = False
                 self.chan["hashes"]["pin"] = digest
                 self.result.created += 1
                 LOG.info("Навигация: закреп создан, сообщение №%s", pin_id)
                 self.save()
-                self.publisher.pin(pin_id)
-                LOG.info("Навигация: сообщение №%s закреплено без уведомления", pin_id)
             elif self.chan["hashes"]["pin"] != digest:
                 outcome = self.publisher.edit(pin_id, text)
                 if outcome == "missing":
                     LOG.warning("Навигация: закреп №%s удалён в канале, отправляю заново и закрепляю", pin_id)
-                    self.chan["messages"]["pin"] = None
+                    messages["pin"] = None
+                    messages["pinned"] = False
                     self.publish_pin(text)
                     return
                 self.chan["hashes"]["pin"] = digest
-                self.result.edited += 1
+                if outcome == "edited":
+                    self.result.edited += 1
                 LOG.info("Навигация: закреп (сообщение №%s) %s", pin_id, "отредактирован" if outcome == "edited" else "уже актуален")
+            # Закрепление отдельным шагом и до успеха: раньше при сбое pinChatMessage
+            # хеш уже был сохранён, и следующий запуск больше не пытался закрепить.
+            # Состояние без флага (старые запуски) считаем закреплённым.
+            if not messages.get("pinned", True):
+                self.publisher.pin(pin_id)
+                messages["pinned"] = True
+                LOG.info("Навигация: сообщение №%s закреплено без уведомления", pin_id)
         except Exception as exc:  # noqa: BLE001
             self.result.errors += 1
             LOG.warning("Навигация: не удалось обновить закреп: %s", exc)
