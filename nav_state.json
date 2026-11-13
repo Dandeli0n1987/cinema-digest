@@ -9188,6 +9188,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/80"
     },
+    "801": {
+     "album": false,
+     "date": "2026-11-13",
+     "essay_candidate": false,
+     "first_line": "Решил чуть подправить старую навигацию. Постараюсь ее теперь обновлять",
+     "has_text": true,
+     "id": 801,
+     "needs_attention": false,
+     "published_at": "2026-11-13T04:28:56+00:00",
+     "reason": "в первой строке нет названия рубрики",
+     "rubric": null,
+     "status": "unparsed",
+     "text_hash": "4f2acbed7442cf83",
+     "text_len": 70,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/801"
+    },
     "82": {
      "album": false,
      "date": "2025-04-13",
