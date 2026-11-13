@@ -35,6 +35,7 @@
 - Для dry-run дневного поста нужен `force=true`, иначе запуск выйдет на проверке «сегодня уже публиковали».
 - Dry-run не пишет state и архив.
 - Обязательные секреты: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`, `TMDB_API_KEY`; `YANDEX_*` — резерв, `TELEGRAM_ADMIN_CHAT_ID` — алерты и сводка.
+- Переводы строк: `.gitattributes` держит `* text=auto eol=lf`, снимки `tests/regression/**` — `-text` (байт в байт). Если после checkout файл всё же с CRLF — `git rm`+`git checkout -- <файл>`: `checkout-index -a -f` уже существующие файлы не перезаписывает.
 
 ## Как продолжить
 
