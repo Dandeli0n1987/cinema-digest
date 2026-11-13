@@ -18,7 +18,7 @@ name: Navigation
 # Оба workflow пишут в ветку state (разные файлы) и при отказе push повторяют его.
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 9 * * *'  # раз в сутки, 12:17 по Москве (GitHub опаздывает на часы)
   workflow_dispatch:
     inputs:
       dry_run:
