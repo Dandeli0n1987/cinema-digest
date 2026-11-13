@@ -106,7 +106,7 @@ class ThemeTest(unittest.TestCase):
         self.assertEqual(m.significance_factor(text), m.MAJOR_THEME)
         self.assertEqual(
             m.fallback_news_sentence(text),
-            "Warner Bros. Discovery уволила главу DC Studios Джеймса Ганна.",
+            "Warner Bros. Discovery уволила главу DC Studios Джеймса Ганна. Причины не называются.",
         )
 
     def test_lowercase_after_mark_is_not_end(self):
@@ -505,10 +505,25 @@ class RewriteQualityTest(unittest.TestCase):
         self.assertEqual(compose_mod.key_figures("Ремейк фильма 1999 года выйдет 24 декабря."), set())
         self.assertEqual(compose_mod.key_figures("Фильм получил 53% на Rotten Tomatoes."), {"53"})
 
+    def test_two_sentences_pass_three_rejected(self):
+        source = ("«Диггер» провалился: при сборах $50 млн убытки превысят $250 млн."
+                  " Студия ищет причины.")
+        line, problems = compose_mod.check_news_sentence(
+            "«Диггер» провалился: при сборах $50 млн убытки превысят $250 млн."
+            " Студия ищет причины.", source)
+        self.assertIsNotNone(line)
+        self.assertEqual(problems, [])
+        line, problems = compose_mod.check_news_sentence(
+            "«Диггер» провалился. При сборах $50 млн убытки превысят $250 млн."
+            " Студия ищет причины. Обсуждение продолжается.", source)
+        self.assertIsNone(line)
+        self.assertTrue(any("предложений" in p for p in problems))
+
     def test_prompt_has_style_rules_and_examples(self):
         prompt = m.build_prompt(["новость"])
         self.assertIn("Трейлеры выпускают студии, а не актёры", prompt)
         self.assertIn("главную цифру оставь", prompt)
+        self.assertIn("не больше двух предложений", prompt)
         self.assertIn("ОБРАЗЦЫ", prompt)
 
 
@@ -567,11 +582,13 @@ class GenerationTest(unittest.TestCase):
         with mock.patch.object(compose_mod, "call_gemini", return_value=None):
             post = m.generate_digest_text(cfg, NOW, self.PEOPLE, self.SOURCES, [])
         self.assertIn("— Новостной дайджест:", post)
-        # Ссылка была во втором предложении — она не теряется, а привязывается к названию.
+        # Ссылка живёт во втором предложении — фолбэк теперь берёт оба
+        # предложения, ссылка не теряется.
         self.assertIn(
-            'Warner Bros. отменила сиквел <a href="https://variety.com/x">«Бэтмена»</a> за 200 млн долларов.',
+            "Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов.",
             post,
         )
+        self.assertIn('<a href="https://variety.com/x">Подробности</a>', post)
         self.assertIn("Леонардо ДиКаприо", post)
 
     def test_repair_then_success(self):

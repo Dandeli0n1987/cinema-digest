@@ -111,6 +111,16 @@ def franchise_key(title: str) -> str:
     return " ".join(words[:2]) or base.lower()
 
 
+# Озвучка в TMDB помечается в character как «Имя (voice)» или «Имя (голос)».
+# Голосовые роли в блокбастерах («Король Лев», «Планета обезьян») набирают
+# огромную popularity, но подбора актёра по ним не описывают.
+VOICE_RE = re.compile(r"\((?:voice|голос\w*)\)", re.IGNORECASE)
+
+
+def _is_voice(movie: dict) -> bool:
+    return bool(VOICE_RE.search(movie.get("character") or ""))
+
+
 def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str:
     """Выбирает фильмы: сначала «чем известен» (known_for), потом credits.
 
@@ -150,7 +160,9 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         if title:
             cast_index[title] = movie
 
-    # 1. Чем актёр реально известен. Порог отсекает мусорные «Голос. Дети».
+    # 1. Чем актёр реально известен. Порог отсекает мусорные «Голос. Дети»,
+    #    порядок в титрах и пометка (voice) — озвучки и камео в блокбастерах
+    #    (отзыв 13.11: «Король Лев» Голдберг, «Планета обезьян» Зана).
     for movie in known_for:
         title = movie.get("title") or movie.get("name")
         if not title:
@@ -159,20 +171,28 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         if votes < KNOWN_FOR_MIN_VOTES:
             continue
         meta = cast_index.get(movie.get("id")) or cast_index.get(title) or movie
-        if push(meta, title, -1, votes):
+        order = meta.get("order")
+        if _is_voice(meta) or (order is not None and int(order) > 8):
+            continue
+        if push(meta, title, -1 if order is None else int(order), votes):
             break
 
     def collect(movies, default_order: int, multiplier: float):
         result = []
         for movie in movies:
-            title = movie.get("title") or movie.get("original_title")
+            title = (
+                movie.get("title")
+                or movie.get("original_title")
+                or movie.get("name")
+                or movie.get("original_name")
+            )
             if not title:
                 continue
             votes = int(movie.get("vote_count") or 0)
             raw_order = movie.get("order")
             order = default_order if raw_order is None else int(raw_order)
             popularity = float(movie.get("popularity") or 0)
-            if votes < 100 or order > 8:
+            if votes < 100 or order > 8 or _is_voice(movie):
                 continue
             score = (9 - min(order, 8)) * (math.log10(votes + 10) ** 2) * (
                 1 + popularity / 5000
@@ -200,14 +220,21 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         ]
         take(collect(directors, 0, 1.5))
 
-    # 2. Если ничего не набралось — берём known_for даже с малым числом голосов.
+    # 2. ТВ-работы: актёра могут знать в первую очередь по сериалу
+    #    («Шестифутовый» Фрэнсис Конрой), а его фильмы — эпизоды.
     if len(picked) < limit:
+        take(collect(credits.get("tv_cast", []), 99, 1.0))
+
+    # 3. Совсем ничего не нашлось — тогда даже озвучка лучше «Кино»:
+    #    берём known_for без порогов.
+    if not picked:
         for movie in known_for:
             title = movie.get("title") or movie.get("name")
             if not title:
                 continue
             meta = cast_index.get(movie.get("id")) or cast_index.get(title) or movie
-            if push(meta, title, -1, int(movie.get("vote_count") or 0)):
+            order = meta.get("order")
+            if push(meta, title, -1 if order is None else int(order), int(movie.get("vote_count") or 0)):
                 break
 
     if not picked:
@@ -443,7 +470,7 @@ def fetch_tmdb_actor(
                     params={
                         **auth_params,
                         "language": "ru-RU",
-                        "append_to_response": "movie_credits",
+                        "append_to_response": "movie_credits,tv_credits",
                     },
                     headers=headers,
                     timeout=8,
@@ -487,8 +514,14 @@ def fetch_tmdb_actor(
                 "Имя: «%s» (%s), в TMDB «%s»", display_name, name_source, tmdb_name or "—"
             )
 
+        movie_credits = details.get("movie_credits") or {}
+        credits = {
+            "cast": movie_credits.get("cast") or [],
+            "crew": movie_credits.get("crew") or [],
+            "tv_cast": (details.get("tv_credits") or {}).get("cast") or [],
+        }
         movies = pick_films(
-            details.get("movie_credits") or {},
+            credits,
             person.get("known_for") or [],
             display_name,
         )

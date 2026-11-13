@@ -82,6 +82,44 @@ class FilmsTest(unittest.TestCase):
     def test_nothing_found(self):
         self.assertEqual(people.pick_films({}, [], "X"), "«Кино»")
 
+    def test_voice_and_far_role_skipped(self):
+        known_for = [
+            {"id": 1, "title": "Король Лев", "vote_count": 12000},
+            {"id": 2, "title": "Сестричка, действуй", "vote_count": 5000},
+        ]
+        credits = {"cast": [
+            {"id": 1, "title": "Король Лев", "character": "Шензи (voice)",
+             "vote_count": 12000, "order": 11},
+            {"id": 2, "title": "Сестричка, действуй", "character": "Делорис Ван Картье",
+             "vote_count": 5000, "order": 0},
+        ]}
+        self.assertEqual(
+            people.pick_films(credits, known_for, "Вупи Голдберг"),
+            "«Сестричка, действуй»",
+        )
+
+    def test_tv_shows_fill_when_movies_are_cameos(self):
+        known_for = [
+            {"id": 1, "title": "Джокер", "vote_count": 14000},
+            {"id": 2, "title": "Женщина-кошка", "vote_count": 8000},
+        ]
+        credits = {
+            "cast": [
+                {"id": 1, "title": "Джокер", "character": "Мать Артура (voice)",
+                 "vote_count": 14000, "order": 12},
+                {"id": 2, "title": "Женщина-кошка", "character": "Эпизод",
+                 "vote_count": 8000, "order": 25},
+            ],
+            "tv_cast": [
+                {"id": 3, "name": "Шестифутовый под небесами", "character": "Рут Фишер",
+                 "vote_count": 900, "order": 2},
+            ],
+        }
+        self.assertEqual(
+            people.pick_films(credits, known_for, "Фрэнсис Конрой"),
+            "«Шестифутовый под небесами»",
+        )
+
     def test_franchise_key(self):
         self.assertEqual(people.franchise_key("Люди Икс: Апокалипсис"), people.franchise_key("Люди Икс 2"))
         self.assertNotEqual(people.franchise_key("Начало"), people.franchise_key("Титаник"))
