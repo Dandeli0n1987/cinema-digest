@@ -1,0 +1,73 @@
+name: Navigation test seed
+
+# ВРЕМЕННЫЙ workflow для этапа 5: наполняет ТЕСТОВЫЙ канал пробными постами.
+# Отказывается работать, если NAV_CHANNEL не @TestArchive1198. Удаляется после проверки.
+on:
+  workflow_dispatch:
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      NAV_CHANNEL: ${{ vars.NAV_CHANNEL }}
+    steps:
+      - name: Пробные посты в тестовый канал
+        run: |
+          if [ "$NAV_CHANNEL" != "@TestArchive1198" ]; then
+            echo "::error::NAV_CHANNEL не тестовый канал, выходим"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, time, urllib.request, urllib.parse, urllib.error
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat = os.environ["NAV_CHANNEL"]
+          assert chat == "@TestArchive1198"
+
+          def call(method, payload):
+              url = f"https://api.telegram.org/bot{token}/{method}"
+              data = json.dumps(payload).encode()
+              for _ in range(6):
+                  req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          return json.load(r)
+                  except urllib.error.HTTPError as e:
+                      body = json.loads(e.read().decode() or "{}")
+                      wait = body.get("parameters", {}).get("retry_after")
+                      if e.code == 429 and wait:
+                          print(f"429, жду {wait} с")
+                          time.sleep(wait + 1)
+                          continue
+                      print(f"{method}: ошибка {e.code}: {body.get('description')}")
+                      return None
+              return None
+
+          def post(text):
+              r = call("sendMessage", {"chat_id": chat, "text": text, "disable_notification": True,
+                                       "link_preview_options": {"is_disabled": True}})
+              print("отправлено:", text[:50], "→", r and r["result"]["message_id"])
+              time.sleep(3)
+
+          post("Кино на вечер: «Тестовый фильм»\n\nПробный обзор.")
+          post("Сериал на выходные: «Тестовый сериал»\n\nПробный обзор.")
+          post("Просто новость без рубрики в первой строке.")
+          post("Киноэссе: почему это пробный пост?\n\nПробный текст эссе.")
+          post("Премьеры недели:\n▎«Тест 1»\n▎«Тест 2»")
+          post("Вспоминаем лучшие роли: Тест Тестович")
+          post("Мартовский киноотчёт:\n• «Тест» - 8/10")
+          post("🗓 Кинодень: 1 января\n\n— Новостной дайджест:")
+          # альбом: подпись только у первой картинки
+          media = [
+              {"type": "photo", "media": "https://www.python.org/static/img/python-logo.png",
+               "caption": "Кино на вечер: «Тестовый альбом»"},
+              {"type": "photo", "media": "https://telegram.org/img/t_logo.png"},
+          ]
+          r = call("sendMediaGroup", {"chat_id": chat, "media": media, "disable_notification": True})
+          print("альбом:", r and [m["message_id"] for m in r["result"]])
+          time.sleep(3)
+          # много обзоров, чтобы оглавление «Кино на вечер» разделилось на части (порог 90 ссылок)
+          for n in range(1, 93):
+              post(f"Кино на вечер: «Тест {n}»\n\nПробный обзор {n}.")
+          PY
