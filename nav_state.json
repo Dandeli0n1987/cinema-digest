@@ -6,24 +6,24 @@
     "indexes": {
      "Кино на вечер": [
       "cfdc8bf52f45dbe7",
-      "22ffbee73b2906e8"
+      "bef4f817cf41ff70"
      ],
      "Киноэссе": [
-      "d51eddf39611eb39"
+      "d6bf847c5df720a4"
      ],
      "Остальные рубрики": [
       "df9e7ad4a16bc30e"
      ],
      "Премьеры недели": [
-      "a8e3689877a6a55f"
+      "8b435f68ec9047b1"
      ],
      "Сериал на выходные": [
-      "b8997061f16e79e0"
+      "782e7c1d35ddf352"
      ]
     },
     "pin": "159a6f495b2a7cbd"
    },
-   "last_full_scan": "2026-11-13T03:29:06+00:00",
+   "last_full_scan": "2026-11-13T03:31:34+00:00",
    "messages": {
     "indexes": {
      "Кино на вечер": [
@@ -408,24 +408,6 @@
      "unsupported": false,
      "url": "https://t.me/TestArchive1198/19"
     },
-    "2": {
-     "album": false,
-     "date": "2026-11-13",
-     "essay_candidate": false,
-     "first_line": "Кино на вечер",
-     "has_text": true,
-     "id": 2,
-     "needs_attention": false,
-     "published_at": "2026-11-13T03:21:27+00:00",
-     "reason": "первая строка начинается с «Кино на вечер»",
-     "rubric": "Кино на вечер",
-     "status": "nav",
-     "text_hash": "a3111c75d4c63cd4",
-     "text_len": 31,
-     "title": "Кино на вечер",
-     "unsupported": false,
-     "url": "https://t.me/TestArchive1198/2"
-    },
     "20": {
      "album": false,
      "date": "2026-11-13",
@@ -605,24 +587,6 @@
      "title": "Тест 11",
      "unsupported": false,
      "url": "https://t.me/TestArchive1198/29"
-    },
-    "3": {
-     "album": false,
-     "date": "2026-11-13",
-     "essay_candidate": false,
-     "first_line": "Сериал на выходные",
-     "has_text": true,
-     "id": 3,
-     "needs_attention": false,
-     "published_at": "2026-11-13T03:21:28+00:00",
-     "reason": "первая строка начинается с «Сериал на выходные»",
-     "rubric": "Сериал на выходные",
-     "status": "nav",
-     "text_hash": "b9ffc65acda5625e",
-     "text_len": 36,
-     "title": "Сериал на выходные",
-     "unsupported": false,
-     "url": "https://t.me/TestArchive1198/3"
     },
     "30": {
      "album": false,
@@ -804,24 +768,6 @@
      "unsupported": false,
      "url": "https://t.me/TestArchive1198/39"
     },
-    "4": {
-     "album": false,
-     "date": "2026-11-13",
-     "essay_candidate": false,
-     "first_line": "Киноэссе",
-     "has_text": true,
-     "id": 4,
-     "needs_attention": false,
-     "published_at": "2026-11-13T03:21:29+00:00",
-     "reason": "первая строка начинается с «Киноэссе»",
-     "rubric": "Киноэссе",
-     "status": "nav",
-     "text_hash": "61582c40b7bf41e5",
-     "text_len": 26,
-     "title": "Киноэссе",
-     "unsupported": false,
-     "url": "https://t.me/TestArchive1198/4"
-    },
     "40": {
      "album": false,
      "date": "2026-11-13",
@@ -1001,24 +947,6 @@
      "title": "Тест 31",
      "unsupported": false,
      "url": "https://t.me/TestArchive1198/49"
-    },
-    "5": {
-     "album": false,
-     "date": "2026-11-13",
-     "essay_candidate": false,
-     "first_line": "Премьеры недели",
-     "has_text": true,
-     "id": 5,
-     "needs_attention": false,
-     "published_at": "2026-11-13T03:21:31+00:00",
-     "reason": "первая строка начинается с «Премьеры недели»",
-     "rubric": "Премьеры недели",
-     "status": "nav",
-     "text_hash": "635f36269f70c514",
-     "text_len": 33,
-     "title": "Неделя до 13 ноября 2026",
-     "unsupported": false,
-     "url": "https://t.me/TestArchive1198/5"
     },
     "50": {
      "album": false,
@@ -1200,24 +1128,6 @@
      "unsupported": false,
      "url": "https://t.me/TestArchive1198/59"
     },
-    "6": {
-     "album": false,
-     "date": "2026-11-13",
-     "essay_candidate": false,
-     "first_line": "Остальные рубрики",
-     "has_text": true,
-     "id": 6,
-     "needs_attention": false,
-     "published_at": "2026-11-13T03:21:32+00:00",
-     "reason": "в первой строке нет названия рубрики",
-     "rubric": null,
-     "status": "unparsed",
-     "text_hash": "f849d2d3bdc27d11",
-     "text_len": 35,
-     "title": null,
-     "unsupported": false,
-     "url": "https://t.me/TestArchive1198/6"
-    },
     "60": {
      "album": false,
      "date": "2026-11-13",
@@ -1397,24 +1307,6 @@
      "title": "Тест 51",
      "unsupported": false,
      "url": "https://t.me/TestArchive1198/69"
-    },
-    "7": {
-     "album": false,
-     "date": "2026-11-13",
-     "essay_candidate": false,
-     "first_line": "Киновестник",
-     "has_text": true,
-     "id": 7,
-     "needs_attention": false,
-     "published_at": "2026-11-13T03:21:33+00:00",
-     "reason": "в первой строке нет названия рубрики",
-     "rubric": null,
-     "status": "unparsed",
-     "text_hash": "ab63fd260ed758ee",
-     "text_len": 368,
-     "title": null,
-     "unsupported": false,
-     "url": "https://t.me/TestArchive1198/7"
     },
     "70": {
      "album": false,
