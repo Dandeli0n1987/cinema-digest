@@ -28,6 +28,15 @@ def _description(response) -> str:
         return str(getattr(response, "text", ""))[:200]
 
 
+def _retry_after(body: dict) -> int:
+    """Пауза из Retry-After ответа Telegram; нечисловое значение — по умолчанию."""
+    try:
+        seconds = int((body.get("parameters") or {}).get("retry_after", 5))
+    except (TypeError, ValueError):
+        return 5
+    return min(max(seconds, 0) + 1, MAX_RETRY_AFTER)
+
+
 class Publisher:
     """Пост, правка и закреп в одном канале. Все посты уходят без уведомления."""
 
@@ -49,7 +58,7 @@ class Publisher:
                 return body
             last = f"HTTP {response.status_code}: {_description(response)}"
             if response.status_code == 429 and attempt + 1 < RETRIES:
-                wait = min(int((body.get("parameters") or {}).get("retry_after", 5)) + 1, MAX_RETRY_AFTER)
+                wait = _retry_after(body)
                 LOG.info("Навигация: Telegram просит подождать %s с (429), жду", wait)
                 time.sleep(wait)
                 continue

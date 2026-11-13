@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import os
 import re
 
 from .config import (
@@ -68,7 +69,10 @@ def already_posted(cfg: Config, day: dt.date) -> bool:
 
 
 def save_state(cfg: Config, state: dict) -> None:
-    cfg.state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    """Пишет через временный файл, чтобы обрыв не оставил половину состояния."""
+    temp = cfg.state_file.with_name(cfg.state_file.name + ".tmp")
+    temp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, cfg.state_file)
 
 
 def mark_posted(cfg: Config, day: dt.date, news=None, health_record=None) -> dict:

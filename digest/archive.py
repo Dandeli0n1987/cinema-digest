@@ -108,10 +108,14 @@ def save_archive(records: list[dict], path: Path | None = None) -> bool:
     """Перезаписывает архив целиком (после сверки с каналом)."""
     path = path or archive_path()
     try:
-        path.write_text(
+        # Через временный файл: обрыв посреди записи не оставит урезанную строку,
+        # которую load_archive молча пропустит.
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(
             "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
             encoding="utf-8",
         )
+        os.replace(temp, path)
     except OSError as exc:
         LOG.warning("Архив: не удалось сохранить: %s", exc)
         return False

@@ -230,95 +230,101 @@ def main(argv=None) -> int:
     recorder = SourceRecorder(cfg, Path(snapshot_dir), now_utc) if snapshot_dir else None
     if recorder:
         recorder.__enter__()
-    previous_news = load_previous_news(cfg, today)
-    # Не только вчерашний пост: история, вышедшая на этой неделе, тоже повтор.
-    week_news = [text for text in recent_news(load_archive(), today) if text not in previous_news]
-    if week_news:
-        LOG.info("Повторы недели: в архиве за 7 дней ещё новостей %s", len(week_news))
-        previous_news = list(previous_news) + week_news
-    if not previous_news:
-        LOG.info("Новостей прошлого кинодня нет — проверять повторы не с чем")
-    LOG.info(
-        "Критерии: новости — окно %s ч, минимум просмотров %s, "
-        "рейтинг = просмотры с поправкой на возраст / медиана страницы канала "
-        "(RSS — фиксированный %s), одна история из нескольких источников — один пункт "
-        "с суммой рейтингов, вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 "
-        "с известным режиссёром, кастинг/кадры/интервью %.2f), "
-        "не больше одной новости на франшизу, повторы прошлого кинодня исключаются, "
-        "новости сверх %s — только с весом ≥ %.2f; "
-        "каналы: %s; RSS: %s",
-        cfg.news_max_age_hours,
-        cfg.min_news_views or "без ограничения",
-        RSS_RELATIVE_SCORE,
-        MINOR_THEME,
-        MIN_NEWS,
-        cfg.min_news_weight,
-        ", ".join("@" + url.rsplit("/", 1)[-1] for url in cfg.channel_urls),
-        ", ".join(cfg.rss_urls) or "нет",
-    )
-    LOG.info(
-        "Критерии: именинники — живые, родились в этот день, "
-        "fame = 0.45·ru-wiki + 0.35·языки + 0.20·TMDB, "
-        "порог fame ≥ %.2f (минимум %s человек), "
-        "квота РФ ≥ %s (fame ≥ %.2f и ru-wiki ≥ %s)",
-        cfg.min_actor_fame,
-        MIN_ACTORS,
-        cfg.ru_quota,
-        cfg.ru_quota_min_fame,
-        RU_QUOTA_MIN_RU_VIEWS,
-    )
-    LOG.info(
-        "Критерии: премьеры — фильмы и сериалы с датой выхода сегодня, "
-        "popularity ≥ %.1f и голосов ≥ %s, максимум %s",
-        cfg.premiere_min_popularity,
-        cfg.premiere_min_votes,
-        MAX_PREMIERES,
-    )
-
-    timer.mark("именинники")
-    celebrities = get_birthday_actors(cfg, now)
-    LOG.info(
-        "Итоговые именинники (%s): %s",
-        len(celebrities),
-        [person["name"] for person in celebrities] or "нет",
-    )
-
-    timer.mark("коллаж")
-    collage = create_collage(
-        [person["photo_url"] for person in celebrities if person.get("photo_url")]
-    )
-
-    timer.mark("новости")
-    user_news, next_offset = get_user_submitted_news(cfg)
-    final_news = list(user_news[:3])
-    channel_news: list[str] = []
-    picked_details: list[dict] = []
-    if len(final_news) < 3:
-        want = 3 - len(final_news)
-        for post in get_top_channel_news(
-            cfg,
-            exclude_news=final_news,
-            previous_news=previous_news,
-            limit=want,
-            min_count=max(0, MIN_NEWS - len(final_news)),
-            now_utc=now_utc,
-            details=picked_details,
-        ):
-            if not is_duplicate(post, final_news):
-                final_news.append(post)
-                channel_news.append(post)
-            if len(final_news) >= 3:
-                break
-
-    if recorder:
-        recorder.__exit__()
-        run_id = os.getenv("GITHUB_RUN_ID", "")
-        recorder.save(
-            previous_news=previous_news,
-            user_news=user_news[:3],
-            channel_news=channel_news,
-            run_label=f"запуска {run_id}" if run_id else "",
+    try:
+        previous_news = load_previous_news(cfg, today)
+        # Не только вчерашний пост: история, вышедшая на этой неделе, тоже повтор.
+        week_news = [text for text in recent_news(load_archive(), today) if text not in previous_news]
+        if week_news:
+            LOG.info("Повторы недели: в архиве за 7 дней ещё новостей %s", len(week_news))
+            previous_news = list(previous_news) + week_news
+        if not previous_news:
+            LOG.info("Новостей прошлого кинодня нет — проверять повторы не с чем")
+        LOG.info(
+            "Критерии: новости — окно %s ч, минимум просмотров %s, "
+            "рейтинг = просмотры с поправкой на возраст / медиана страницы канала "
+            "(RSS — фиксированный %s), одна история из нескольких источников — один пункт "
+            "с суммой рейтингов, вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 "
+            "с известным режиссёром, кастинг/кадры/интервью %.2f), "
+            "не больше одной новости на франшизу, повторы прошлого кинодня исключаются, "
+            "новости сверх %s — только с весом ≥ %.2f; "
+            "каналы: %s; RSS: %s",
+            cfg.news_max_age_hours,
+            cfg.min_news_views or "без ограничения",
+            RSS_RELATIVE_SCORE,
+            MINOR_THEME,
+            MIN_NEWS,
+            cfg.min_news_weight,
+            ", ".join("@" + url.rsplit("/", 1)[-1] for url in cfg.channel_urls),
+            ", ".join(cfg.rss_urls) or "нет",
         )
+        LOG.info(
+            "Критерии: именинники — живые, родились в этот день, "
+            "fame = 0.45·ru-wiki + 0.35·языки + 0.20·TMDB, "
+            "порог fame ≥ %.2f (минимум %s человек), "
+            "квота РФ ≥ %s (fame ≥ %.2f и ru-wiki ≥ %s)",
+            cfg.min_actor_fame,
+            MIN_ACTORS,
+            cfg.ru_quota,
+            cfg.ru_quota_min_fame,
+            RU_QUOTA_MIN_RU_VIEWS,
+        )
+        LOG.info(
+            "Критерии: премьеры — фильмы и сериалы с датой выхода сегодня, "
+            "popularity ≥ %.1f и голосов ≥ %s, максимум %s",
+            cfg.premiere_min_popularity,
+            cfg.premiere_min_votes,
+            MAX_PREMIERES,
+        )
+
+        timer.mark("именинники")
+        celebrities = get_birthday_actors(cfg, now)
+        LOG.info(
+            "Итоговые именинники (%s): %s",
+            len(celebrities),
+            [person["name"] for person in celebrities] or "нет",
+        )
+
+        timer.mark("коллаж")
+        collage = create_collage(
+            [person["photo_url"] for person in celebrities if person.get("photo_url")]
+        )
+
+        timer.mark("новости")
+        user_news, next_offset = get_user_submitted_news(cfg)
+        final_news = list(user_news[:3])
+        channel_news: list[str] = []
+        picked_details: list[dict] = []
+        if len(final_news) < 3:
+            want = 3 - len(final_news)
+            for post in get_top_channel_news(
+                cfg,
+                exclude_news=final_news,
+                previous_news=previous_news,
+                limit=want,
+                min_count=max(0, MIN_NEWS - len(final_news)),
+                now_utc=now_utc,
+                details=picked_details,
+            ):
+                if not is_duplicate(post, final_news):
+                    final_news.append(post)
+                    channel_news.append(post)
+                if len(final_news) >= 3:
+                    break
+
+        if recorder:
+            run_id = os.getenv("GITHUB_RUN_ID", "")
+            try:
+                recorder.save(
+                    previous_news=previous_news,
+                    user_news=user_news[:3],
+                    channel_news=channel_news,
+                    run_label=f"запуска {run_id}" if run_id else "",
+                )
+            except Exception as exc:  # noqa: BLE001 — снимок не должен ронять пост
+                LOG.warning("Снимок: не удалось сохранить: %s", type(exc).__name__)
+    finally:
+        if recorder:
+            recorder.__exit__()
 
     LOG.info("Новостей: %s (прислали боту %s, из каналов %s)", len(final_news), len(user_news[:3]), len(channel_news))
     details_by_text = {item["text"]: item for item in picked_details}

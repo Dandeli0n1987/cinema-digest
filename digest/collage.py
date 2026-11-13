@@ -66,6 +66,9 @@ def create_collage(photo_urls):
         canvas.save(output, format="JPEG", quality=90)
         output.seek(0)
         return output
+    except Exception as exc:  # noqa: BLE001 — коллаж не должен ронять пост
+        LOG.warning("Не удалось собрать коллаж: %s", describe_error(exc))
+        return None
     finally:
         canvas.close()
         for image in images:
