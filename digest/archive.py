@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 from .config import Config
-from .constants import LOG
+from .constants import LOG, MONTHS_RU
 
 
 def archive_path() -> Path:
@@ -122,6 +122,23 @@ def save_archive(records: list[dict], path: Path | None = None) -> bool:
     return True
 
 
+def is_digest_post(post: dict) -> bool:
+    """Настоящий дайджест канала, а не нав-пост или личная заметка.
+
+    Сверка только по дате ошибочно брала закреп навигации как «версию
+    из канала» (13.11), а в дни с личными постами рисковала взять их.
+    У дайджеста в тексте заголовок с датой («Кинодень: 13 ноября 2026»)
+    и блок «— Новостной дайджест:».
+    """
+    text = post.get("text") or ""
+    try:
+        year, month, day = post["date"].split("-")
+        header = f"Кинодень: {int(day)} {MONTHS_RU[int(month)]} {year}"
+    except (KeyError, ValueError):
+        return False
+    return header in text and "— Новостной дайджест:" in text
+
+
 def sync_with_channel(records: list[dict], channel_posts: list[dict]) -> int:
     """Дополняет архив тем, что реально вышло в канале. Возвращает число изменений.
 
@@ -133,6 +150,8 @@ def sync_with_channel(records: list[dict], channel_posts: list[dict]) -> int:
     """
     by_date: dict[str, dict] = {}
     for post in channel_posts:  # от старых к новым: побеждает последний пост дня
+        if not is_digest_post(post):
+            continue
         by_date[post["date"]] = post
 
     changed = 0

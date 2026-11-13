@@ -29,12 +29,14 @@ def bot_record(date, lines, weights):
 
 def channel_post(date, message_id, lines, views=60):
     body = "<br/>".join(f"• <b>{line}</b>" for line in lines)
+    year, month, day = date.split("-")
+    header = f"Кинодень: {int(day)} {archive.MONTHS_RU[int(month)]} {year}"
     return {
         "date": date,
         "published_at": f"{date}T09:30:00+00:00",
         "message_id": message_id,
         "url": f"https://t.me/vestnikkino/{message_id}",
-        "text": f"🗓 Кинодень<br/><br/>— Новостной дайджест:<br/>{body}<br/><br/>📰 Киновестник",
+        "text": f"🗓 {header}<br/><br/>— Новостной дайджест:<br/>{body}<br/><br/>📰 Киновестник",
         "news": [{"from": "канал", "text": line} for line in lines],
         "views": {"count": views, "at": "2026-11-13T07:00:00+00:00"},
         "backfilled": True,
@@ -74,6 +76,34 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(archive.sync_with_channel(records, posts), 2)
         self.assertEqual(records[0]["views"]["count"], 95)
         self.assertEqual([r["date"] for r in records], ["2026-11-10", "2026-11-11"])
+
+    def test_nav_and_personal_posts_not_used_as_version(self):
+        # 13.11: дайджеста в канале не было, а «версией» стал закреп навигации.
+        record = bot_record("2026-11-13", ["Вышел трейлер «Икс»."], [2.0])
+        nav = {
+            "date": "2026-11-13",
+            "published_at": "2026-11-13T04:23:00+00:00",
+            "message_id": 799,
+            "url": "https://t.me/vestnikkino/799",
+            "text": ("Киновестник Пишу про то, что меня интересует в гик-индустрии:"
+                     " каждый день собираю «Кинодень» с новостями и именинниками."),
+            "news": [],
+            "views": {"count": 5, "at": "2026-11-13T07:00:00+00:00"},
+            "backfilled": True,
+        }
+        personal = dict(nav, message_id=801, url="https://t.me/vestnikkino/801",
+                        text="Мой топ просмотренных фильмов с Райаном Гослингом.")
+        self.assertEqual(archive.sync_with_channel([record], [nav, personal]), 0)
+        self.assertNotIn("channel", record)
+        self.assertIsNone(record["url"])
+
+    def test_last_digest_of_day_wins(self):
+        record = bot_record("2026-11-12", ["Вышел трейлер «Альфа»."], [1.5])
+        evening = channel_post("2026-11-12", 793, ["Трейлер «Альфы» с правками."])
+        morning = channel_post("2026-11-12", 790, ["Вышел трейлер «Альфа»."])
+        self.assertEqual(archive.sync_with_channel([record], [morning, evening]), 1)
+        self.assertEqual(record["channel"]["message_id"], 793)
+        self.assertEqual(record["url"], "https://t.me/vestnikkino/793")
 
 
 class WeeklyFromChannelTest(unittest.TestCase):
