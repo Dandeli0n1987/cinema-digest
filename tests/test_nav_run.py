@@ -378,6 +378,37 @@ class ChannelStateTests(NavRunTestCase):
         self.assertEqual(raw["version"], 1)
 
 
+class OwnPostsTests(NavRunTestCase):
+    """Найдено на тестовом канале: бот принимал свои оглавления и закреп за посты рубрик."""
+
+    def publish_own_posts_to_channel(self):
+        state = self.state()["messages"]
+        own = [message_id for ids in state["indexes"].values() for message_id in ids] + [state["pin"]]
+        for message_id in own:
+            text = self.telegram.messages[message_id].replace("<b>", "").replace("</b>", "")
+            self.channel.add_post(message_id, text)
+        return own
+
+    def test_own_indexes_and_pin_are_not_posts(self):
+        self.run_nav()
+        before = {key: record for key, record in self.state()["posts"].items()}
+        own = self.publish_own_posts_to_channel()
+        self.telegram.calls.clear()
+        self.run_nav(full_scan=True)
+        posts = self.state()["posts"]
+        for message_id in own:
+            self.assertNotIn(str(message_id), posts)
+        self.assertEqual(posts, before)
+        self.assertEqual(self.telegram.count("editMessageText"), 0)
+        self.assertEqual(self.telegram.count("sendMessage"), 0)
+
+    def test_own_posts_are_not_unparsed(self):
+        baseline = self.run_nav().unparsed
+        self.publish_own_posts_to_channel()
+        result = self.run_nav(full_scan=True)
+        self.assertEqual(result.unparsed, baseline)
+
+
 class ReviewFixTests(NavRunTestCase):
     """Правки после проверки кода: закреп до успеха, массовое «удаление», счётчик правок."""
 

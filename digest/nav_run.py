@@ -310,6 +310,15 @@ def run_navigation(settings: NavSettings, config: dict, now: dt.datetime | None 
 
     posts, complete = fetched
     LOG.info("Навигация: прочитано постов %s, страницы дошли до начала канала: %s", len(posts), "да" if complete else "нет")
+    # Свои оглавления и закреп — тоже посты канала: первая строка «Кино на вечер» подошла бы под рубрику,
+    # и оглавление ссылалось бы само на себя. Их номера бот знает из состояния и не считает постами.
+    own_ids = {message_id for ids in chan["messages"]["indexes"].values() for message_id in ids}
+    if chan["messages"]["pin"] is not None:
+        own_ids.add(chan["messages"]["pin"])
+    posts = [post for post in posts if post["message_id"] not in own_ids]
+    for message_id in own_ids:
+        if records.pop(str(message_id), None) is not None:
+            LOG.info("Навигация: №%s — моё оглавление или закреп, из постов убираю", message_id)
     changed = merge_posts(records, posts, config, full_scan=complete)
     result.changed_posts = len(changed)
     if complete:
