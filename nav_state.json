@@ -1873,7 +1873,7 @@
    "hashes": {
     "indexes": {
      "Кино на вечер": [
-      "a42f1a14000972e0"
+      "c1c7a8eaf92d4aa3"
      ],
      "Киноэссе": [
       "b2a8765611483f28"
@@ -9205,6 +9205,42 @@
      "title": null,
      "unsupported": false,
      "url": "https://t.me/vestnikkino/801"
+    },
+    "802": {
+     "album": false,
+     "date": "2026-11-14",
+     "essay_candidate": false,
+     "first_line": "Кинодень: 14 ноября 2026",
+     "has_text": true,
+     "id": 802,
+     "needs_attention": false,
+     "published_at": "2026-11-14T12:04:03+00:00",
+     "reason": "в навигацию не идёт: кинодень",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "d887a598566b75ec",
+     "text_len": 716,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/802"
+    },
+    "803": {
+     "album": false,
+     "date": "2026-11-14",
+     "essay_candidate": false,
+     "first_line": "Кино на вечер: «Глиноликий»",
+     "has_text": true,
+     "id": 803,
+     "needs_attention": false,
+     "published_at": "2026-11-14T15:45:21+00:00",
+     "reason": "первая строка начинается с «Кино на вечер»",
+     "rubric": "Кино на вечер",
+     "status": "nav",
+     "text_hash": "f0005f51a299b0a4",
+     "text_len": 1003,
+     "title": "Глиноликий",
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/803"
     },
     "82": {
      "album": false,
