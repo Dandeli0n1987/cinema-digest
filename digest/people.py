@@ -17,6 +17,7 @@ from .constants import (
     LOG,
     MIN_ACTORS,
     MIN_ACTOR_FAME,
+    MIN_RU_QUOTA_MOVIE_VOTES,
     MIN_POPULARITY,
     MONTHS_EN,
     QLEVER_URL,
@@ -520,6 +521,10 @@ def fetch_tmdb_actor(
             "crew": movie_credits.get("crew") or [],
             "tv_cast": (details.get("tv_credits") or {}).get("cast") or [],
         }
+        max_movie_votes = max(
+            (int(movie.get("vote_count") or 0) for movie in credits["cast"]),
+            default=0,
+        )
         movies = pick_films(
             credits,
             person.get("known_for") or [],
@@ -528,13 +533,15 @@ def fetch_tmdb_actor(
         age = max(0, now_year - birth_year)
         fame = fame_score(ru_views, sitelinks, popularity)
         LOG.info(
-            "Именинник: %s (id %s), fame=%.2f (ru-wiki %s, языков %s, TMDB %.1f), %s %s, фильмы: %s",
+            "Именинник: %s (id %s), fame=%.2f (ru-wiki %s, языков %s, TMDB %.1f), "
+            "ролей %s голосов, %s %s, фильмы: %s",
             display_name,
             person["id"],
             fame,
             ru_views,
             sitelinks,
             popularity,
+            max_movie_votes,
             age,
             age_word(age),
             movies,
@@ -547,6 +554,7 @@ def fetch_tmdb_actor(
             "popularity": popularity,
             "fame": fame,
             "ru_views": ru_views,
+            "max_movie_votes": max_movie_votes,
             "sitelinks": sitelinks,
             "is_ru": is_ru,
             "role": person_role(details),
@@ -817,13 +825,16 @@ def apply_ru_quota(
     if quota <= 0:
         return final
 
-    # «Супермегазвезда» = высокий fame И заметный интерес в русской википедии.
+    # «Супермегазвезда» = высокий fame, заметный интерес в русской википедии
+    # и кино-след: иначе квоту забирают суперизвестные певицы и телеведущие
+    # (14.11: Лолита Милявская с ролями по 55 и 19 голосов).
     ru_people = [
         person
         for person in people
         if person.get("is_ru")
         and person["fame"] >= min_fame
         and person.get("ru_views", 0) >= min_ru_views
+        and person.get("max_movie_votes", 0) >= MIN_RU_QUOTA_MOVIE_VOTES
     ]
     have_ru = sum(1 for person in final if person.get("is_ru"))
     chosen = {person["id"] for person in final}
@@ -890,6 +901,8 @@ def split_weak_ru(
 
     Порог нужен не только квоте: если мировой запрос к Wikidata упал и остались
     одни россияне, иначе пост заполнят телеведущие и нишевые актёры.
+    «Мегазвезда» дополнительно обязана иметь кино-след: роль с голосами
+    TMDB не ниже MIN_RU_QUOTA_MOVIE_VOTES.
     """
     kept: list[dict] = []
     dropped: list[dict] = []
@@ -899,6 +912,7 @@ def split_weak_ru(
         elif (
             person.get("fame", 0) >= min_fame
             and person.get("ru_views", 0) >= min_ru_views
+            and person.get("max_movie_votes", 0) >= MIN_RU_QUOTA_MOVIE_VOTES
         ):
             kept.append(person)
         else:
@@ -1010,7 +1024,8 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
             cfg.ru_quota_min_fame,
             RU_QUOTA_MIN_RU_VIEWS,
             ", ".join(
-                f"{person['name']} ({person['fame']:.2f}/{person.get('ru_views', 0)})"
+                f"{person['name']} ({person['fame']:.2f}/{person.get('ru_views', 0)}"
+                f", ролей {person.get('max_movie_votes', 0)})"
                 for person in weak_ru[:8]
             ),
         )

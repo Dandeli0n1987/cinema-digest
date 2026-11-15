@@ -14,8 +14,9 @@ from test_digest import make_cfg  # noqa: E402
 NOW = dt.datetime(2026, 11, 13, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=3)))
 
 
-def person(pid, fame, is_ru=False, ru_views=0, name=None):
-    return {"id": pid, "name": name or f"P{pid}", "fame": fame, "is_ru": is_ru, "ru_views": ru_views}
+def person(pid, fame, is_ru=False, ru_views=0, name=None, movie_votes=1000):
+    return {"id": pid, "name": name or f"P{pid}", "fame": fame, "is_ru": is_ru, "ru_views": ru_views,
+            "max_movie_votes": movie_votes}
 
 
 class NamesTest(unittest.TestCase):
@@ -146,9 +147,21 @@ class FameAndQuotaTest(unittest.TestCase):
 
     def test_split_weak_ru(self):
         kept, dropped = people.split_weak_ru(
-            [person(1, 2.0), person(2, 2.5, True, 20000), person(3, 2.5, True, 100)], 2.4, 15000
+            [person(1, 2.0), person(2, 2.5, True, 20000),
+             person(3, 2.5, True, 100),
+             person(4, 2.5, True, 20000, movie_votes=55)], 2.4, 15000
         )
-        self.assertEqual(([p["id"] for p in kept], [p["id"] for p in dropped]), ([1, 2], [3]))
+        self.assertEqual(
+            ([p["id"] for p in kept], [p["id"] for p in dropped]), ([1, 2], [3, 4])
+        )
+
+    def test_quota_ignores_ru_star_without_film_roles(self):
+        # Лолита Милявская 14.11: fame и ru-wiki как у мегазвезды,
+        # но лучшие роли — 55 и 19 голосов TMDB.
+        ranked = [person(1, 3.5), person(2, 3.2),
+                  person(3, 2.6, is_ru=True, ru_views=20000, movie_votes=55)]
+        final = people.apply_ru_quota(ranked, 2, 1, min_fame=2.4, min_ru_views=15000)
+        self.assertEqual([p["id"] for p in final], [1, 2])
 
     def test_known_actors_floor(self):
         strong = people.limit_to_known_actors([person(1, 3.0), person(2, 2.5), person(3, 1.0)], 2.3, 2)
@@ -226,7 +239,8 @@ class BirthdayFlowTest(unittest.TestCase):
                 raise RuntimeError("сбой TMDB")
             fame = 3.0 + sitelinks / 100 if not is_ru else 2.6
             return {"id": name, "name": people.strip_patronymic(name), "fame": fame, "is_ru": is_ru,
-                    "ru_views": 40000 if is_ru else 1000, "age": now_year - year, "movies": "«Кино»"}
+                    "ru_views": 40000 if is_ru else 1000, "max_movie_votes": 5000,
+                    "age": now_year - year, "movies": "«Кино»"}
 
         cfg = make_cfg(ru_quota=1, ru_quota_min_fame=2.4, min_actor_fame=2.3)
         with mock.patch.object(people, "get_wikidata_candidates", return_value=world), \

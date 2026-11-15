@@ -249,7 +249,7 @@ OPINION_RE = re.compile(
     r"\bвступил\w* за|\bзаступил\w*|\bподдержал\w*|\bпрокомментировал\w*|"
     r"\bраскритиковал\w*|\bвысказал\w*|\bпохвалил\w*|\bответил\w* (?:на|критик|хейтер)|"
     r"\bобвинил\b|\bобвинила\b|\bсчитает\b|\bуверен\w*|\bполагает\b|\bдумает\b|"
-    r"\bнадеется\b|\bпризнал(?:ся|ась)\b|\bрассказал\w*|\bпорассуждал\w*|"
+    r"\bнадеется\b|\bхочет\b|\bмечтает\b|\bпросит\b|\bпризнал(?:ся|ась)\b|\bрассказал\w*|\bпорассуждал\w*|"
     r"\bпо (?:его|её|ее|их) (?:словам|мнению)",
     re.IGNORECASE,
 )
@@ -353,6 +353,12 @@ NEUTRAL_THEME = 1.0
 
 
 MINOR_THEME = 0.5
+
+# Мнение-новость («актёр хочет ещё один фильм», «считает себя правым») —
+# не событие. Она не заполняет минимум поста и проходит только с весом
+# уровня трейлера: 14.11 «Маки хочет второй сольник» (2 канала, вес 2.04)
+# занял второй пункт и разочаровал читателя.
+OPINION_MIN_WEIGHT = 1.4
 
 
 # Одна подборка не должна состоять из двух новостей об одной вселенной.
@@ -482,6 +488,8 @@ def select_top_clusters(
     below: dict[int, dict] = {}
 
     def good_enough(cluster: dict) -> bool:
+        if OPINION_RE.search(theme_lead(cluster["text"])):
+            return cluster_weight(cluster) >= OPINION_MIN_WEIGHT
         return len(selected) < min_count or cluster_weight(cluster) >= min_weight
 
     def try_add(cluster: dict, respect_channel: bool) -> bool:

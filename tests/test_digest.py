@@ -149,12 +149,31 @@ class RankingTest(unittest.TestCase):
         clusters = [
             cluster("Студия отменила сериал «Икс».", 2.0, channel="a"),
             cluster("Вышел трейлер «Игрек».", 0.3, channel="b"),
-            cluster("Актёр рассказал о съёмках «Зет».", 0.5, channel="c"),
+            cluster("Съёмки «Зет» стартовали в Праге.", 0.5, channel="c"),
         ]
         picked = m.select_top_clusters(clusters, 3, min_weight=0.6, min_count=2)
         self.assertEqual(len(picked), 2)
         picked = m.select_top_clusters(clusters, 3, min_weight=0.1, min_count=2)
         self.assertEqual(len(picked), 3)
+
+    def test_actor_wish_is_opinion(self):
+        self.assertEqual(
+            m.significance_factor("Энтони Маки хочет ещё один сольный фильм про Капитана Америка."),
+            m.MINOR_THEME,
+        )
+
+    def test_opinion_needs_trailer_weight_and_fills_no_minimum(self):
+        strong = cluster("Студия отменила сериал «Икс».", 2.0, channel="a")
+        strong2 = cluster("Вышел трейлер «Игрек».", 3.0, channel="b")
+        # 4.1 × 0.5 = 2.05 ≥ OPINION_MIN_WEIGHT — мнение проходит как дополнение.
+        hot = cluster("Актёр хочет ещё один сольный фильм.", 4.1, channel="c")
+        picked = m.select_top_clusters([strong, strong2, hot], 3, min_weight=0.6, min_count=3)
+        self.assertEqual(picked[2]["text"], hot["text"])
+        # 2.0 × 0.5 = 1.0 < 1.4 — не заполняет минимум: пост в 2 новости лучше,
+        # чем третий пункт «актёр что-то хочет» (отзыв 14.11).
+        mild = cluster("Актёр хочет ещё один сольный фильм.", 2.0, channel="c")
+        picked = m.select_top_clusters([strong, strong2, mild], 3, min_weight=0.6, min_count=3)
+        self.assertEqual(len(picked), 2)
 
     def test_page_median_used(self):
         html_page = "".join(
