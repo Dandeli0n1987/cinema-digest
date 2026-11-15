@@ -54,6 +54,11 @@
 - Контекст: `opencode-lean-context/` в репозитории — исходник плагинов. На машине стоит только
   `~/.config/opencode/plugins/lean-context.js`; пакет `ponytail/` распакован рядом, но загрузчик
   не скопирован (включается одной командой, см. README папки). Слой «что переносить» — `AGENTS.md` + этот файл.
+- Плагин `lean-context` переписан под OpenCode 2.3.0 (хуки `session.hook("context")` и `"compaction"`):
+  версия под V1 не загружалась вовсе. Проверено на живой сессии — старые выводы инструментов уходят заглушкой,
+  reasoning прошлых ходов пустой.
+- Бесплатные модели `opencode/*` отдают «Free usage limit reached», поэтому `explore`/`general` переведены на
+  `yandex/yandexgpt-lite`, `compaction` — на `yandex/deepseek-v4.1-flash` (нужно окно не меньше сессии).
 
 - Dispatch и логи: токен через `git credential fill` (host `github.com`), запросы — `curl.exe`.
 - Переезд с Claude Code (13.11.2026): чаты импортированы в OpenCode, конвертер и логи — `C:\Users\Danis\claude-import\`;
