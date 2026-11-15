@@ -69,6 +69,13 @@
 - Плагин `lean-context` матчит и официальные имена (`deepseek-flash`, `deepseek-v4-pro`), и Yandex-варианты:
   проверено на живой сессии, `cleared=110/145`, `empty=75/82`.
 - Ключ Yandex перевыпущен 15.11; в базе две записи, активна «Yandex AI Studio 2», первая отдаёт 401.
+- Системный промпт урезан с 30 734 до 19 492 символов (-37%, ~-2 800 токенов на запрос): 14 ненужных
+  скиллов (`pptx`, `xlsx`, `docx`, `docs`, `google-workspace`, `computer-use`, браузерные, `deep-research`,
+  `morning`, `skill-creator`, `import-memory`, `artifact-emulator`) выключены через `permissions`
+  с `action: "skill"`, `effect: "deny"` — они исчезают из промпта совсем. Остались `opencode`, `report`, `pdf`.
+  Глобальный `AGENTS.md` сжат с 3 203 до 877 символов, справочник по моделям вынесен в
+  `~/.config/opencode/models.md` (в промпт не попадает, читается по необходимости).
+  Список скиллов кэшируется сервером: в уже запущенном приложении изменения видны только после перезапуска.
 
 - Dispatch и логи: токен через `git credential fill` (host `github.com`), запросы — `curl.exe`.
 - Переезд с Claude Code (13.11.2026): чаты импортированы в OpenCode, конвертер и логи — `C:\Users\Danis\claude-import\`;
