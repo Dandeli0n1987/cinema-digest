@@ -57,12 +57,16 @@
 - Плагин `lean-context` переписан под OpenCode 2.3.0 (хуки `session.hook("context")` и `"compaction"`):
   версия под V1 не загружалась вовсе. Проверено на живой сессии — старые выводы инструментов уходят заглушкой,
   reasoning прошлых ходов пустой.
-- Бесплатные модели `opencode/*` отдают «Free usage limit reached», поэтому `explore`/`general` переведены на
-  `yandex/yandexgpt-lite`, `compaction` — на `yandex/deepseek-v4.1-flash` (нужно окно не меньше сессии).
+- Бесплатные модели `opencode/*` отдают «Free usage limit reached» — на них ничего не держим.
+- Основной провайдер теперь официальный DeepSeek (`https://api.deepseek.com`, ключ в хранилище OpenCode):
+  `build`/`plan`/`explore`/`general`/служебные — `deepseek/deepseek-flash` (окно 1M), `think` и `reviewer` —
+  `deepseek/deepseek-v4-pro` (точечно, он в 4,4 раза дороже).
 - В провайдер `yandex` добавлены все 10 чат-моделей каталога; окна измерены запросами, а не взяты из доков:
   `deepseek-v4.1-flash` 524k, `deepseek-v4-flash` и `qwen3.6-35b-a3b` 262k, `aliceai-llm*` 65k,
   всё семейство `yandexgpt*` 32k. `aliceai-llm` в тесте стабильно ошибалась в арифметике (10/20 вместо 15/15),
-  `deepseek-v4.1-flash` отвечал верно — поэтому основная модель не Алиса.
+  `deepseek-v4.1-flash` отвечал верно — поэтому основная модель не Алиса. Yandex оставлен резервом.
+- Плагин `lean-context` матчит и официальные имена (`deepseek-flash`, `deepseek-v4-pro`), и Yandex-варианты:
+  проверено на живой сессии, `cleared=110/145`, `empty=75/82`.
 - Ключ Yandex перевыпущен 15.11; в базе две записи, активна «Yandex AI Studio 2», первая отдаёт 401.
 
 - Dispatch и логи: токен через `git credential fill` (host `github.com`), запросы — `curl.exe`.

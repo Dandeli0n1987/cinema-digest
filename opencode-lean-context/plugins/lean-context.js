@@ -3,8 +3,7 @@
 //
 // Install: put this file in ~/.config/opencode/plugins/ (all projects) or <project>/.opencode/plugins/.
 // Restart OpenCode. Tested on OpenCode 2.3.0; it uses the V2 `session.hook("context")` hook,
-// which other versions may change.
-//
+// which other versions may change.//
 // What it does, only in what is sent to the model (the session on disk stays intact):
 // 1. Tool outputs from user turns older than the last KEEP_TURNS are sent as
 //    OpenCode's own "[Old tool result content cleared]" (what its built-in prune does, but every turn
@@ -24,7 +23,9 @@
 // Answers and edits checked equal in all three.
 
 const KEEP_TURNS = 2 // current turn + the previous one keep their tool outputs; 1 = current turn only
-const MODELS = /deepseek-v4\.1-flash/ // model IDs to apply to (regex); every other model is left as is
+// model IDs to apply to (regex); every other model is left as is.
+// Matches the official DeepSeek API (deepseek-flash, deepseek-v4-pro) and the same models via Yandex.
+const MODELS = /deepseek-(v4\.1-flash|v4-flash|v4-pro|flash)/
 const KEEP_TOOLS = new Set(["skill"]) // instructions, not data: OpenCode's prune keeps them too
 const CLEARED = "[Old tool result content cleared]"
 
