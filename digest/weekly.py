@@ -2,9 +2,14 @@
 
 Новости берутся из архива (archive.jsonl) уже в опубликованном виде: строки
 дневных постов прошли проверку модели и содержат ссылки, поэтому заново
-переписывать их не нужно. Отбор — по весу новости (рейтинг × тема), без
-повторов одной истории, не больше одной новости на франшизу и не больше
-двух трейлеров: иначе неделя превращается в подборку роликов.
+переписывать их не нужно. Отбор — по значимости темы, без повторов одной
+истории, не больше одной новости на франшизу и не больше двух трейлеров.
+
+Вес дневной новости (просмотры × тема) для недели не годится. Он мерит
+популярность поста в конкретный день: пять каналов, переписавших одну
+шутку, дают вес 4.96, а отмена фильма без просмотров — 1.59. На архиве
+15.11 это дало пост из кастингов, слухов и рецензий. Поэтому здесь главный
+ключ — тема, а просмотры лишь разбивают равенство.
 """
 
 from __future__ import annotations
@@ -14,23 +19,39 @@ import html
 import re
 
 from .constants import LOG, MONTHS_RU
-from .ranking import is_trailer_lead, significance_factor, story_franchise
+from .ranking import (
+    TRAILER_THEME,
+    is_trailer_lead,
+    significance_factor,
+    story_franchise,
+    theme_lead,
+)
 from .text import canonical_urls, repeat_reason
 
 WEEKLY_NEWS = 5
 WEEKLY_MIN_NEWS = 3
-# Пункты сверх WEEKLY_MIN_NEWS — только с весом не ниже порога: лучше 4
-# новости, чем пятая «для количества» (12.11: «LEGO-набор по „Интерстеллару“»,
-# вес 1.0). Порог чуть выше обычной новости (1.0) и ниже трейлера (1.4).
-WEEKLY_MIN_WEIGHT = 1.2
+# Пункты сверх WEEKLY_MIN_NEWS — только заметные: 4-е и 5-е места отдаём
+# трейлерам, мажорам и прокатным вехам. «Ещё одна обычная новость» в хвосте
+# хуже, чем выпуск из четырёх пунктов (12.11: LEGO-набор по «Интерстеллару»).
+WEEKLY_EXTRA_MIN_THEME = 1.4
 # Трейлеры — самый частый тип новости, и весят они выше кастинга и интервью.
 # Без ограничения «Главное за неделю» становится подборкой роликов: на архиве
 # 12.11 из пяти пунктов четыре были трейлерами. Оставляем два лучших,
 # остальные места — другим темам недели.
 WEEKLY_MAX_TRAILERS = 2
-# У записей, заполненных из канала задним числом, веса нет — берём хотя бы
-# вес темы из той же формулы (увольнение 1.6, трейлер 1.4, мелочь 0.5),
-# а внутри поста первые пункты чуть важнее.
+# Подтверждение источниками в недельном отборе не участвует: у записей,
+# восстановленных из канала задним числом, источников нет вовсе, и любая
+# такая новость проигрывала бы по формальному признаку. Число источников
+# остаётся в логе — по нему видно, какая история была громкой.
+# Рецензии и оценки критиков — мнение, а не событие. Дневному посту такая
+# новость нужна (1.4, как трейлер), но в недельном итопе «50% на Rotten
+# Tomatoes» проигрывает и роликам, и прокатным вехам. Касса остаётся 1.4:
+# «собрал 100 млн при бюджете 44» — это факт.
+CRITICS_RE = re.compile(
+    r"Rotten Tomatoes|Metacritic|\bIMDb\b|свежест\w*|оценк\w* критик|рецензи\w*",
+    re.IGNORECASE,
+)
+WEEKLY_CRITICS_THEME = 1.2
 
 LINK_RE = re.compile(r'<a\s[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.IGNORECASE | re.DOTALL)
 TAG_RE = re.compile(r"<[^>]+>")
@@ -80,6 +101,19 @@ def extract_news_lines(post_html: str) -> list[str]:
 
 def plain_text(line_html: str) -> str:
     return html.unescape(TAG_RE.sub("", line_html)).strip()
+
+
+def week_theme(text: str) -> float:
+    """Значимость новости для недельного итога.
+
+    Та же тема, что и в дневном отборе, кроме одного случая: рецензии и оценки
+    критиков тема считает как трейлер (1.4), а для недели это мнение, а не
+    событие. Касса и сборы остаются 1.4 — это факт.
+    """
+    theme = significance_factor(text)
+    if theme == TRAILER_THEME and CRITICS_RE.search(theme_lead(text)):
+        return WEEKLY_CRITICS_THEME
+    return theme
 
 
 def week_range(today: dt.date) -> tuple[dt.date, dt.date]:
@@ -132,15 +166,18 @@ def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
                 for index, line in enumerate(lines)
             ]
         for index, (line, channel_text, item) in enumerate(pairs):
-            weight = item.get("weight")
             text = channel_text or item.get("text") or plain_text(line)
+            weight = item.get("weight")
+            theme = week_theme(text)
             candidates.append(
                 {
                     "line": line,
                     "text": text,
-                    "weight": float(weight) if weight else significance_factor(text) - 0.01 * index,
+                    "theme": theme,
+                    "weight": float(weight) if weight else theme,
                     "sources": item.get("sources") or [],
                     "date": date,
+                    "order": index,
                     "url": post.get("url"),
                 }
             )
@@ -148,18 +185,29 @@ def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
 
 
 def select_weekly(posts: list[dict], today: dt.date, count: int = WEEKLY_NEWS) -> list[dict]:
-    """Лучшие новости недели: по весу, без повторов истории и франшизы."""
+    """Лучшие новости недели: по значимости темы, без повторов истории и франшизы.
+
+    Порядок ключей: тема → событие раньше ролика → свежесть → место в дневном
+    посте. Просмотры и число источников сюда не входят: в недельном итоге
+    важность события, а не популярность поста в день выхода. Трейлер с
+    известным режиссёром тоже получает 1.6, поэтому при равной теме вперёд
+    идёт увольнение или отмена.
+    """
     candidates = sorted(
         weekly_candidates(posts, today),
-        key=lambda item: (item["weight"], len(item["sources"]), item["date"]),
+        key=lambda item: (
+            round(item["theme"], 2),
+            not is_trailer_lead(item["text"]),
+            item["date"],
+            -item["order"],
+        ),
         reverse=True,
     )
-    LOG.info("Неделя: кандидатов %s, лучшие по весу:", len(candidates))
+    LOG.info("Неделя: кандидатов %s, лучшие по значимости:", len(candidates))
     for item in candidates[:10]:
         LOG.info(
-            "  %.2f [%s, %s] %s",
-            item["weight"], item["date"], ", ".join(item["sources"]) or "без источников",
-            item["text"][:90],
+            "  тема %.1f, источников %s [%s] %s",
+            item["theme"], len(item["sources"]), item["date"], item["text"][:90],
         )
     chosen: list[dict] = []
     franchises: set[str] = set()
@@ -167,11 +215,11 @@ def select_weekly(posts: list[dict], today: dt.date, count: int = WEEKLY_NEWS) -
     for item in candidates:
         if len(chosen) >= count:
             break
-        if len(chosen) >= WEEKLY_MIN_NEWS and item["weight"] < WEEKLY_MIN_WEIGHT:
+        if len(chosen) >= WEEKLY_MIN_NEWS and item["theme"] < WEEKLY_EXTRA_MIN_THEME:
             LOG.info(
-                "Неделя: дальше слабые новости (вес %.2f < %.2f) — выпуск из %s пунктов; "
+                "Неделя: дальше слабые новости (тема %.1f < %.1f) — выпуск из %s пунктов; "
                 "лучшая из отброшенных: %s",
-                item["weight"], WEEKLY_MIN_WEIGHT, len(chosen), item["text"][:80],
+                item["theme"], WEEKLY_EXTRA_MIN_THEME, len(chosen), item["text"][:80],
             )
             break
         reason = repeat_reason(item["text"], [picked["text"] for picked in chosen])

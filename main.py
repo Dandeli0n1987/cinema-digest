@@ -169,7 +169,10 @@ def run_weekly(cfg, today: dt.date) -> int:
         len(posts), len(weekly_candidates(posts, today)), len(items),
     )
     for index, item in enumerate(items, 1):
-        LOG.info("Неделя №%s [%s, вес %.2f]: %s", index, item["date"], item["weight"], item["text"][:110])
+        LOG.info(
+            "Неделя №%s [%s, тема %.1f, источников %s]: %s",
+            index, item["date"], item["theme"], len(item["sources"]), item["text"][:110],
+        )
     if len(items) < WEEKLY_MIN_NEWS:
         LOG.warning("Неделя: новостей меньше %s — рубрику не публикуем", WEEKLY_MIN_NEWS)
         return 0

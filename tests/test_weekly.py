@@ -98,6 +98,36 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(sum("трейлер" in text.lower() for text in texts), 2)
         self.assertIn("Студия уволила главу DC.", texts)
 
+    def test_popular_gossip_loses_to_major_event(self):
+        """15.11: перепечатка шутки про «Доктора Думу» (вес 4.96) обогнала отмену фильма (1.59)."""
+        posts = [
+            bot_post("2026-11-13", [
+                'Хью Джекман и Райан Рейнольдс пролезли в "Доктора Дума" в самом непредсказуемом месте.',
+                "Брэд Питт возглавит драму «Соединитель».",
+            ], [4.96, 3.04]),
+            bot_post("2026-11-11", ["Фильм «Кошмар на улице Вязов» от Warner Bros отменён."]),
+        ]
+        # запись, восстановленная из канала: веса и источников у неё нет
+        posts[1]["news"][0].pop("weight")
+        posts[1]["news"][0].pop("sources")
+        texts = [item["text"] for item in weekly.select_weekly(posts, SUNDAY)]
+        self.assertEqual(texts[0], "Фильм «Кошмар на улице Вязов» от Warner Bros отменён.")
+
+    def test_critics_score_is_not_top_news(self):
+        """«50% на Rotten Tomatoes» — мнение, а не главное событие недели."""
+        posts = [bot_post("2026-11-13", [
+            "Критики опубликовали рецензии на «Скрудж»: 50% на Rotten Tomatoes.",
+            "Студия Pixar представила дебютный трейлер мультфильма «Девять жизней кота Нерона».",
+            "Фильм «Омега» собрал 40 млн долларов в первый уикенд.",
+            "Студия отменила сериал «Гамма».",
+        ])]
+        texts = [item["text"] for item in weekly.select_weekly(posts, SUNDAY)]
+        self.assertEqual(texts, [
+            "Студия отменила сериал «Гамма».",
+            "Фильм «Омега» собрал 40 млн долларов в первый уикенд.",
+            "Студия Pixar представила дебютный трейлер мультфильма «Девять жизней кота Нерона».",
+        ])
+
     def test_build_post(self):
         items = [{"line": 'Вышел <a href="https://youtu.be/x">тизер</a>.'}]
         text = weekly.build_weekly_post(SUNDAY, items)
