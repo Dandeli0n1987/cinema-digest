@@ -9242,6 +9242,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/803"
     },
+    "805": {
+     "album": false,
+     "date": "2026-11-15",
+     "essay_candidate": false,
+     "first_line": "Кинодень: 15 ноября 2026",
+     "has_text": true,
+     "id": 805,
+     "needs_attention": false,
+     "published_at": "2026-11-15T11:36:21+00:00",
+     "reason": "в навигацию не идёт: кинодень",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "8e4a931c739d1465",
+     "text_len": 576,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/805"
+    },
     "82": {
      "album": false,
      "date": "2025-04-13",
