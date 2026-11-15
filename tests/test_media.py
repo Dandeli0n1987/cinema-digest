@@ -56,6 +56,17 @@ class CollageTest(unittest.TestCase):
         with mock.patch.object(collage, "download_image", return_value=None):
             self.assertIsNone(collage.create_collage(["u1", "u2"]))
 
+    def test_photo_bytes_gives_jpeg(self):
+        with mock.patch.object(collage, "download_image", return_value=self.image((10, 20, 30))):
+            output = collage.photo_bytes("u")
+        with Image.open(output) as result:
+            self.assertEqual(result.format, "JPEG")
+            self.assertEqual(result.mode, "RGB")
+
+    def test_photo_bytes_without_download(self):
+        with mock.patch.object(collage, "download_image", return_value=None):
+            self.assertIsNone(collage.photo_bytes("u"))
+
     def test_download_rejects_non_image_and_too_big(self):
         class Response:
             def __init__(self, content_type, body):

@@ -40,6 +40,24 @@ def download_image(url: str):
         return None
 
 
+def photo_bytes(url: str):
+    """Одно фото поста (постер новости) готовым JPEG для sendPhoto."""
+    image = download_image(url)
+    if image is None:
+        LOG.warning("Фото поста не скачалось — пост выйдет текстом")
+        return None
+    try:
+        output = io.BytesIO()
+        image.save(output, format="JPEG", quality=90)
+        output.seek(0)
+        return output
+    except Exception as exc:  # noqa: BLE001 — фото не должно ронять пост
+        LOG.warning("Не удалось пересохранить фото поста: %s", describe_error(exc))
+        return None
+    finally:
+        image.close()
+
+
 def create_collage(photo_urls):
     images = [image for image in (download_image(url) for url in photo_urls[:4]) if image]
     if not images:

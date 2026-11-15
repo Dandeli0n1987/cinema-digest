@@ -41,7 +41,7 @@ from pathlib import Path
 # побеждает модуль, стоящий в списке позже.
 _COMPAT_MODULES = (
     "constants", "config", "http", "text", "filters", "ranking", "news", "people",
-    "premieres", "collage", "compose", "state", "publish", "archive", "channel", "weekly",
+    "premieres", "collage", "photo", "compose", "state", "publish", "archive", "channel", "weekly",
     "health", "recorder",
 )
 
@@ -56,6 +56,7 @@ def __getattr__(name: str):
 
 from digest.collage import (
     create_collage,
+    photo_bytes,
 )
 from digest.compose import (
     generate_digest_text,
@@ -79,6 +80,9 @@ from digest.news import (
 )
 from digest.people import (
     get_birthday_actors,
+)
+from digest.photo import (
+    find_weekly_photo,
 )
 from digest.premieres import (
     get_daily_premieres,
@@ -178,11 +182,18 @@ def run_weekly(cfg, today: dt.date) -> int:
         return 0
 
     text = build_weekly_post(today, items)
+    # Постер в архив не пишем: ищем его в канале постеров в момент сборки.
+    # Не нашёлся — пост выйдет текстом, как раньше.
+    photo_url = find_weekly_photo(items)
+    if photo_url:
+        LOG.info("Неделя: постер к посту — %s", photo_url)
+    else:
+        LOG.info("Неделя: постер не найден, пост выйдет текстом")
     if cfg.dry_run:
         LOG.info("DRY RUN, «Главное за неделю» не опубликовано. Текст:\n%s", text)
         return 0
 
-    send_to_telegram(cfg, text, None)
+    send_to_telegram(cfg, text, photo_bytes(photo_url) if photo_url else None)
     state = load_state(cfg)
     state["weekly_post_date"] = today.isoformat()
     save_state(cfg, state)
