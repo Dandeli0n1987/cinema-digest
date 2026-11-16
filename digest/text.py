@@ -97,9 +97,22 @@ def stem_token(word: str) -> str:
     return word
 
 
+# Названия короче четырёх букв («Тор») тоже значимы, поэтому для
+# «ёлочек» — свой токен и основа от трёх букв: «дюна/дюны/дюной» → «дюн».
+QUOTE_TOKEN_RE = re.compile(r"[а-яёa-z0-9]{2,}")
+
+
+def quote_stem_token(word: str) -> str:
+    """Основа названия: окончание отрезается, но не короче трёх букв."""
+    for ending in WORD_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)]
+    return word
+
+
 def quote_key(title: str) -> str:
     """Название в кавычках без падежных окончаний: «Бегущего по лезвию» = «Бегущий по лезвию»."""
-    stems = [stem_token(word) for word in TOKEN_RE.findall(title.lower())]
+    stems = [quote_stem_token(word) for word in QUOTE_TOKEN_RE.findall(title.lower())]
     return " ".join(stems)
 
 
@@ -109,10 +122,14 @@ def strip_channel_signature(text: str) -> str:
 
 # Точка после этих слов — сокращение, а не конец предложения:
 # «Warner Bros. Discovery уволила…» — одно предложение.
+# Единицы измерения (млн, млрд, тыс, руб, долл) сюда не входят: «сборы
+# составили $30 млн. Актёр рассказал…» — два предложения. Строчное слово
+# после точки и так отсекается ниже, поэтому «$30 млн. долларов» цел.
+# «г» оставлен: «2026 г.» — сокращение, хотя бывает и «г. Москва».
 ABBREVIATIONS = frozenset(
     """
     bros inc co corp ltd jr sr mr mrs ms dr st vs vol no feat ft prod
-    им ул г гг т тт д др пр см ср млн млрд тыс руб долл дж
+    им ул г гг т тт д др пр см ср дж
     """.split()
 )
 
@@ -207,17 +224,65 @@ def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
     return duplicate_reason(text, existing_texts, threshold) is not None
 
 
+# Завершающая пунктуация вокруг ссылки; парная закрывающая скобка —
+# наоборот, часть адреса (Wikipedia, IMDb).
+URL_TRAILING_PUNCT = ".,;:!?)]}\"'»"
+BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def trim_url_punctuation(url: str) -> str:
+    """Срезает хвостовую пунктуацию, не отрезая парную закрывающую скобку.
+
+    «…/wiki/Dune_(2021_film)» — скобка часть адреса, а «(https://youtu.be/x)» —
+    пунктуация вокруг ссылки.
+    """
+    url = (url or "").strip()
+    while url and url[-1] in URL_TRAILING_PUNCT:
+        char = url[-1]
+        opening = BRACKET_PAIRS.get(char)
+        if opening and url.count(opening) >= url.count(char):
+            break
+        url = url[:-1]
+    return url
+
+
+# Трекинг в query не опознаёт статью, а ?id=1 и ?id=2 — разные новости.
+TRACKING_QUERY_PARAMS = frozenset({"fbclid", "gclid", "yclid"})
+TRACKING_QUERY_PREFIXES = ("utm_",)
+
+
+def _is_tracking_param(name: str) -> bool:
+    lower = name.lower()
+    return lower.startswith(TRACKING_QUERY_PREFIXES) or lower in TRACKING_QUERY_PARAMS
+
+
+def _query_key(query: str) -> str:
+    """Query без трекинга; порядок параметров сохраняется."""
+    pairs = [
+        (name, value)
+        for name, value in urllib.parse.parse_qsl(query, keep_blank_values=True)
+        if not _is_tracking_param(name)
+    ]
+    return "?" + urllib.parse.urlencode(pairs) if pairs else ""
+
+
 def canonical_url(url: str) -> str:
     """Оставляет от ссылки только то, что опознаёт статью.
 
-    Убирает протокол, www, utm-метки и хвостовую пунктуацию. Для YouTube
-    сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
+    Убирает протокол, www, трекинг-метки и хвостовую пунктуацию, но
+    сохраняет остальную query: на многих сайтах статья задаётся ?id=.
+    Для YouTube сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
     """
-    url = (url or "").strip().strip(".,;:!?)]}\"'»")
+    url = trim_url_punctuation(url)
     if not url:
         return ""
-    parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+        host = (parsed.hostname or "").lower()
+    except (ValueError, TypeError):
+        # Битая ссылка в источнике («https://[bad/x») не должна ронять
+        # кластеризацию: она просто не опознаёт статью.
+        return ""
     if host.startswith("www."):
         host = host[4:]
     if not host:
@@ -233,8 +298,8 @@ def canonical_url(url: str) -> str:
         return f"youtube:{video}" if video else host
     if host.endswith("youtube.com"):
         video = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
-        return f"youtube:{video}" if video else f"{host}{path}"
-    return f"{host}{path}"
+        return f"youtube:{video}" if video else f"{host}{path}{_query_key(parsed.query)}"
+    return f"{host}{path}{_query_key(parsed.query)}"
 
 
 # Слово, к которому естественно привязать ссылку на ролик.
@@ -245,7 +310,7 @@ TITLE_RE = re.compile(r"«[^»]{2,}»")
 def story_link(text: str) -> str | None:
     """Первая ссылка, которая опознаёт материал (не подпись канала)."""
     for url in URL_RE.findall(text):
-        url = url.rstrip(".,;:!?)]}\"'»")
+        url = trim_url_punctuation(url)
         if canonical_url(url):
             return url
     return None
@@ -348,6 +413,10 @@ def lead_titles(text: str) -> set[str]:
 
 
 def visible_length(text: str) -> int:
-    """Telegram считает UTF-16 code units, поэтому emoji весит 2."""
-    visible = re.sub(r"<[^>]+>", "", text)
+    """Telegram считает UTF-16 code units, поэтому emoji весит 2.
+
+    После снятия тегов раскрываем HTML-сущности: «&amp;» — один видимый
+    символ, а не пять, иначе пост ложно превышает лимит 1024/4096.
+    """
+    visible = html.unescape(re.sub(r"<[^>]+>", "", text))
     return len(visible.encode("utf-16-le")) // 2

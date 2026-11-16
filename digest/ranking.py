@@ -112,7 +112,10 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
         for cluster in clusters:
             same_story = (
                 bool(urls & cluster["urls"])
-                or duplicate_reason(post["text"], [cluster["text"]]) is not None
+                or duplicate_reason(
+                    post["text"], [member["text"] for member in cluster["posts"]]
+                )
+                is not None
                 or len(entities & cluster["entities"]) >= 2
                 or same_title_trailer(post["text"], cluster["text"])
             )
@@ -167,7 +170,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
         # по названию. Представитель мог прийти из RSS, поэтому берём первый
         # пермалинк, который вообще есть в кластере.
         cluster["permalink"] = best.get("permalink") or next(
-            (post.get("permalink") or "" for post in cluster["posts"]), ""
+            (post["permalink"] for post in cluster["posts"] if post.get("permalink")), ""
         )
         cluster["channel"] = best["channel"]
         cluster["age_hours"] = best["age_hours"]
@@ -186,12 +189,12 @@ SIGNIFICANCE_MAJOR = tuple(
         r"\bсмен\w* руководств",
         r"\bпокин\w* (?:пост|студи)",
         r"\bназначен\w* (?:глав|руковод)",
-        r"\bотмен",
-        r"\bзакрыт",
+        r"\bотмен(?!н)\w*",
+        r"\bзакрыт(?:ь|ься|а|о|ы|ие|ия|ию|ием|ии|ий|ил|ила|или|ит|ят|ает|ают|ается)?\b",
         r"\bне продл",
         r"\bпрекрат",
         r"\bзамороз",
-        r"\bпровал",
+        r"\bпровал(?!ьн)\w*",
         r"\bне окуп",
         r"\bубыт",
         r"\bсуд\b",
@@ -199,7 +202,7 @@ SIGNIFICANCE_MAJOR = tuple(
         r"\bскандал",
         r"\bарест",
         r"\bпогиб",
-        r"\bумер",
+        r"\bумер(?!енн)\w*",
         r"\bскончал",
         r"\bкупил",
         r"\bприобр",
@@ -221,12 +224,14 @@ SIGNIFICANCE_TRAILER = tuple(
 )
 
 
+# Имена — с границами и падежными окончаниями: «Вильнёва» и «Нолана»
+# матчатся, а «Бойлер» и «Маликов» — нет.
 DIRECTOR_RE = re.compile(
-    r"Нолан|Спилберг|Тарантино|Скорсезе|Вильнёв|Вильнев|Бойл|Финчер|"
+    r"\b(?:Нолан|Спилберг|Тарантино|Скорсезе|Вильнёв|Вильнев|Бойл|Финчер|"
     r"Кэмерон|Гервиг|Лантимос|Аронофски|Коппола|Джармуш|Дель Торо|"
     r"Пак Чхан|Эдгар Райт|Мэттью Вон|Гай Ричи|Уэс Андерсон|Пол Томас|"
     r"Снайдер|Малик|Иньярриту|Миядзаки|Звягинцев|Балагов|Серебренников|"
-    r"Бекмамбетов|Бондарчук",
+    r"Бекмамбетов|Бондарчук)(?:а|у|ом|е|ым|ых)?\b",
     re.IGNORECASE,
 )
 
@@ -342,9 +347,12 @@ FORECAST_RE = re.compile(
 )
 
 
-# Опровержение: событие как раз не произошло.
+# Опровержение: событие как раз не произошло. Только формы отрицания
+# («отрицает», «отрицание»), но не «отрицательные отзывы»: обычная новость
+# об отмене или провале — не опровержение.
 DENIAL_RE = re.compile(
-    r"\bотрица\w*|\bопроверг\w*|\bопровер\w*|\bне был\w* отмен|\bне отмен",
+    r"\bотрица(?:ет|ют|л|ла|ли|ть|я|ющ\w*|вш\w*|ни\w*)\b|"
+    r"\bопроверг\w*|\bопровер\w*|\bне был\w* отмен|\bне отмен",
     re.IGNORECASE,
 )
 
@@ -405,10 +413,10 @@ FRANCHISE_PATTERNS = (
     ),
     (
         "Гарри Поттер",
-        re.compile(r"Гарри Поттер|Хогвартс|\bПоттер\b", re.IGNORECASE),
+        re.compile(r"Гарри Поттер|Хогвартс|\bПоттер\w*\b", re.IGNORECASE),
     ),
     ("Дюна", re.compile(r"\bДюн[аеуы]\b", re.IGNORECASE)),
-    ("Аватар", re.compile(r"\bАватар\b", re.IGNORECASE)),
+    ("Аватар", re.compile(r"\bАватар\w*\b", re.IGNORECASE)),
     ("Форсаж", re.compile(r"Форсаж|Fast & Furious", re.IGNORECASE)),
     ("Голодные игры", re.compile(r"Голодн\w* игр", re.IGNORECASE)),
 )
@@ -509,15 +517,15 @@ def select_top_clusters(
             return cluster_weight(cluster) >= OPINION_MIN_WEIGHT
         return len(selected) < min_count or cluster_weight(cluster) >= min_weight
 
-    def try_add(cluster: dict, respect_channel: bool) -> bool:
+    def try_add(cluster: dict, channel_limit: int | None) -> bool:
         # Лимит на канал нужен, чтобы большой канал не занял все слоты.
         # История, которую подтвердили несколько источников, — не его
         # «монополия», поэтому квоту канала она не тратит.
         shared = len(cluster.get("sources", ())) > 1
         if (
-            respect_channel
+            channel_limit is not None
             and not shared
-            and per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL
+            and per_channel.get(cluster["channel"], 0) >= channel_limit
         ):
             return False
         key = story_franchise(cluster["text"])
@@ -536,17 +544,18 @@ def select_top_clusters(
     for cluster in clusters:
         if len(selected) >= limit:
             return selected
-        try_add(cluster, respect_channel=True)
+        try_add(cluster, MAX_NEWS_PER_CHANNEL)
 
-    # Слотов не хватило — ослабляем лимит на канал, но не на франшизу:
-    # две новости об одной вселенной в подборке выглядят как повтор.
+    # Слотов не хватило — ослабляем лимит на канал (на один пункт сверх
+    # квоты), но не снимаем его и не трогаем франшизу: две новости об одной
+    # вселенной в подборке выглядят как повтор.
     chosen = {id(cluster) for cluster in selected}
     for cluster in clusters:
         if len(selected) >= limit:
             break
         if id(cluster) in chosen:
             continue
-        if try_add(cluster, respect_channel=False):
+        if try_add(cluster, MAX_NEWS_PER_CHANNEL + 1):
             chosen.add(id(cluster))
 
     rejected = [cluster for key, cluster in below.items() if key not in chosen]

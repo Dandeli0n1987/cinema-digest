@@ -6,6 +6,7 @@ import datetime as dt
 import html
 import re
 import time
+from dataclasses import replace
 
 from .config import (
     Config,
@@ -34,6 +35,7 @@ from .text import (
     quote_key,
     stem_token,
     sentence_ends,
+    trim_url_punctuation,
     visible_length,
 )
 
@@ -51,9 +53,16 @@ def shorten_news_text(text: str, limit: int = 320) -> str:
 
     window = text[:limit]
     cut = window.rfind(" ")
-    if cut < min_useful:
-        cut = limit
-    return window[:cut].rstrip(" ,;:-—") + "…"
+    if cut >= min_useful:
+        return window[:cut].rstrip(" ,;:-—") + "…"
+
+    # До лимита пробела нет: не режем слово или URL на полуслове — берём
+    # ближайший пробел после лимита, даже если строка станет чуть длиннее.
+    next_space = text.find(" ", limit)
+    if next_space != -1:
+        return text[:next_space].rstrip(" ,;:-—") + "…"
+    # Пробелов нет вовсе — резать нечего, отдаём текст как есть.
+    return text + "…"
 
 
 # Ссылка в тексте новости после разбора канала: «слово (https://...)».
@@ -64,7 +73,8 @@ INLINE_LINK_RE = re.compile(
 )
 ANCHOR_WORD_RE = re.compile(r"[\wЁё-]+|«[^»]+»")
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
-PROPER_NOUN_RE = re.compile(r"[A-Z][A-Za-z0-9&.-]{2,}")
+# Имя собственное — латиницей или кириллицей с заглавной: «Иван», «Pixar».
+PROPER_NOUN_RE = re.compile(r"[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9&.-]{2,}")
 HTML_LINK_RE = re.compile(r"<a\s+href=", re.IGNORECASE)
 
 
@@ -79,7 +89,7 @@ def source_news_links(source: str) -> list[tuple[str, str]]:
     seen: set[str] = set()
 
     def add(label: str, url: str) -> None:
-        url = url.strip().rstrip('.,;:!?»"\'')
+        url = trim_url_punctuation(url)
         key = canonical_url(url)
         if not key or key in seen:
             return
@@ -186,24 +196,39 @@ def report_link_gaps(lines, sources) -> list[int]:
 
 
 def fallback_news_sentence(text: str) -> str:
-    """Первые одно-два предложения новости в HTML: ссылка остаётся кликабельной."""
+    """Первые одно-два предложения новости в HTML: ссылка остаётся кликабельной.
+
+    Ссылки нормализуются так же, как в ответе модели: «слово (url)»,
+    Markdown [слово](url) и голый адрес превращаются в тег <a>.
+    """
     text = text.strip()
     links: list[str] = []
 
-    def stash(match: re.Match) -> str:
-        label = html.escape(match.group(1))
-        url = html.escape(match.group(2), quote=True)
-        links.append(f'<a href="{url}">{label}</a>')
+    def add_link(url: str, label: str) -> str:
+        links.append(
+            f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
+        )
         return f"\x00{len(links) - 1}\x00"
 
+    def stash(match: re.Match) -> str:
+        return add_link(match.group(2), match.group(1))
+
+    def stash_markdown(match: re.Match) -> str:
+        return add_link(match.group(2), match.group(1))
+
+    def stash_bare(match: re.Match) -> str:
+        raw = match.group(0)
+        url = raw.rstrip(".,;:!?»\"'")
+        return add_link(url, url) + raw[len(url):]
+
+    text = MARKDOWN_LINK_RE.sub(stash_markdown, text)
     text = INLINE_LINK_RE.sub(stash, text)
+    text = URL_RE.sub(stash_bare, text)
     ends = list(sentence_ends(text))
-    if len(ends) > 2:
-        end = ends[1]
-    elif ends:
-        end = ends[-1]
-    else:
-        end = None
+    # Меньше двух найденных концов — второе предложение не дописано
+    # (например, обрывок после ссылки), берём текст целиком, чтобы не
+    # потерять ссылку.
+    end = ends[1] if len(ends) >= 2 else None
     first = text[:end].strip() if end else text
     first = html.escape(first)
     for index, link in enumerate(links):
@@ -353,6 +378,12 @@ def check_news_sentence(raw: str, source: str) -> tuple[str | None, list[str]]:
     links: list[str] = []
     dropped: list[str] = []
 
+    def keep(url: str, label: str) -> str:
+        links.append(
+            f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
+        )
+        return f"\x00{len(links) - 1}\x00"
+
     def stash(match: re.Match) -> str:
         url = html.unescape(match.group(1)).strip()
         label = re.sub(r"<[^>]+>", "", match.group(2)).strip()
@@ -362,15 +393,37 @@ def check_news_sentence(raw: str, source: str) -> tuple[str | None, list[str]]:
             # перегенерация, и часть дней пост оставался без ссылки вовсе.
             dropped.append(url)
             return label
-        links.append(
-            f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
-        )
-        return f"\x00{len(links) - 1}\x00"
+        return keep(url, label)
+
+    def stash_markdown(match: re.Match) -> str:
+        """Markdown-ссылка: свою нормализуем в <a>, чужую вырезаем."""
+        label, url = match.group(1).strip(), match.group(2).strip()
+        if canonical_url(url) not in allowed:
+            dropped.append(url)
+            return label
+        return keep(url, label)
+
+    def stash_bare(match: re.Match) -> str:
+        """Голый адрес: свой делаем кликабельным, чужой вырезаем."""
+        raw = match.group(0)
+        url = raw.rstrip(".,;:!?»\"'")
+        trailing = raw[len(url):]
+        if canonical_url(url) not in allowed:
+            dropped.append(url)
+            return trailing
+        return keep(url, url) + trailing
 
     text = LLM_LINK_RE.sub(stash, text)
+    text = MARKDOWN_LINK_RE.sub(stash_markdown, text)
+    text = URL_RE.sub(stash_bare, text)
     text = re.sub(r"<[^>]+>", "", text)
     if dropped:
-        LOG.info("Ссылка не из источника вырезана: %s", dropped[0][:80])
+        LOG.info(
+            "Ссылки не из источника вырезаны: %s",
+            ", ".join(url[:80] for url in dropped[:3]),
+        )
+        # «смотреть: .» — убираем осиротевший пробел перед пунктуацией.
+        text = re.sub(r"[ \t]+([.,;:!?…])", r"\1", text)
 
     if not text.strip():
         problems.append("пустая строка")
@@ -454,9 +507,16 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
                     timeout=25,
                 )
             except Exception as exc:  # noqa: BLE001
-                LOG.warning("Gemini %s: %s", model, describe_error(exc))
+                error = describe_error(exc)
+                LOG.warning("Gemini %s: %s", model, error)
                 # Таймаут повторять бессмысленно: модель медленная, ждать ещё 25 с
-                # хуже, чем сразу спросить следующую.
+                # хуже, чем сразу спросить следующую. Кратковременную сетевую
+                # ошибку (сброс соединения) — повторяем ту же модель.
+                if "timeout" in error.lower() or "timeout" in type(exc).__name__.lower():
+                    break
+                if attempt == 0:
+                    time.sleep(2 ** attempt)
+                    continue
                 break
 
             if response.status_code == 200:
@@ -464,10 +524,19 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
                     data = response.json()
                     candidates = data.get("candidates") or []
                     first = candidates[0] if candidates else {}
-                    parts = (first.get("content") or {}).get("parts") or []
-                    text = "".join(part.get("text", "") for part in parts).strip()
+                    if not isinstance(first, dict):
+                        first = {}
+                    content = first.get("content")
+                    parts = content.get("parts") if isinstance(content, dict) else None
+                    # API иногда присылает text: null или не строку — такой
+                    # ответ считаем пустым, а не роняем весь запуск.
+                    text = "".join(
+                        part["text"]
+                        for part in (parts or [])
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    ).strip()
                     finish = first.get("finishReason")
-                except (ValueError, IndexError, AttributeError):
+                except (ValueError, IndexError, AttributeError, TypeError):
                     text, finish = "", None
                 if finish == "MAX_TOKENS":
                     LOG.warning("Gemini %s: ответ оборван по лимиту токенов", model)
@@ -498,6 +567,19 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
 def yandex_model_uri(folder: str, name: str) -> str:
     """Полный URI модели: короткое имя дополняем каталогом, полный URI не трогаем."""
     return name if "://" in name else f"gpt://{folder}/{name}"
+
+
+def _message_text(content) -> str:
+    """Текст ответа OpenAI-совместимого API: строка или список частей."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
 
 
 def _call_yandex_model(
@@ -542,8 +624,8 @@ def _call_yandex_model(
                 data = response.json()
                 choice = data["choices"][0]
                 message = choice["message"]
-                text = (message.get("content") or "").strip()
-            except (ValueError, KeyError, IndexError, TypeError):
+                text = _message_text(message.get("content")).strip()
+            except Exception:  # noqa: BLE001
                 data = {}
                 choice = {}
                 message = {}
@@ -562,13 +644,20 @@ def _call_yandex_model(
             )
             return None, False
 
-        if response.status_code in (401, 403):
+        if response.status_code == 401:
             LOG.warning(
-                "Yandex AI Studio [%s]: HTTP %s (ключ или каталог недоступны)",
+                "Yandex AI Studio [%s]: HTTP 401 (ключ или каталог недоступны)",
                 model_name,
-                response.status_code,
             )
             return None, True
+
+        if response.status_code == 403:
+            # 403 бывает запретом конкретной модели, а не ключа: пробуем следующую.
+            LOG.warning(
+                "Yandex AI Studio [%s]: HTTP 403 (модель запрещена)",
+                model_name,
+            )
+            return None, False
 
         if response.status_code in (400, 404):
             LOG.warning(
@@ -623,6 +712,14 @@ def _llm_attempt(cfg, caller, prompt, now, selected_news, celebrities, premieres
     return digest, None
 
 
+def _rotate_models(items: tuple[str, ...], offset: int) -> tuple[str, ...]:
+    """Сдвиг списка моделей: перегенерация начинает со следующей модели."""
+    if not items or not offset:
+        return items
+    offset %= len(items)
+    return items[offset:] + items[:offset]
+
+
 def generate_digest_text(cfg: Config, now, celebrities, selected_news, premieres=None):
     """Модель переписывает только новости; остальной пост собирает код."""
     premieres = premieres or []
@@ -656,8 +753,15 @@ def generate_digest_text(cfg: Config, now, celebrities, selected_news, premieres
             + f"\nВерни ТОЛЬКО {len(selected_news)} пронумерованных строк(и), по одному"
             " короткому предложению с точкой в конце. Без пояснений и Markdown."
         )
+        # Первая модель уже дала брак: перегенерация начинается со следующей,
+        # иначе вторая модель не пробуется вовсе.
+        retry_cfg = replace(
+            cfg,
+            models=_rotate_models(cfg.models, 1),
+            yandex_models=_rotate_models(cfg.yandex_models, 1),
+        )
         repaired, again = _llm_attempt(
-            cfg, caller, repair_prompt, now, selected_news, celebrities, premieres
+            retry_cfg, caller, repair_prompt, now, selected_news, celebrities, premieres
         )
         if repaired:
             LOG.info("Повторная генерация через %s прошла проверку", name)
