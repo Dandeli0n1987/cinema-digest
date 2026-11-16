@@ -91,3 +91,23 @@ class ThemeRegexTest(unittest.TestCase):
             m.significance_factor("Вышел трейлер «Дюны 3» Дени Вильнёва."),
             m.TRAILER_DIRECTOR_THEME,
         )
+
+class ChannelRelaxTest(unittest.TestCase):
+    """M1: второй проход отбора ослабляет лимит канала, а не снимает его."""
+
+    def test_second_pass_keeps_relaxed_channel_limit(self):
+        clusters = [
+            {
+                "text": f"Студия отменила сериал «Икс {index}».",
+                "channel": "a",
+                "sources": ["a"],
+                "score": 3.0,
+            }
+            for index in range(1, 7)
+        ]
+        picked = m.select_top_clusters(clusters, 5)
+        self.assertEqual(len(picked), m.MAX_NEWS_PER_CHANNEL + 1)
+        self.assertEqual(
+            [cluster["text"] for cluster in picked],
+            [cluster["text"] for cluster in clusters[: m.MAX_NEWS_PER_CHANNEL + 1]],
+        )

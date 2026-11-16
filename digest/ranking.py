@@ -517,15 +517,15 @@ def select_top_clusters(
             return cluster_weight(cluster) >= OPINION_MIN_WEIGHT
         return len(selected) < min_count or cluster_weight(cluster) >= min_weight
 
-    def try_add(cluster: dict, respect_channel: bool) -> bool:
+    def try_add(cluster: dict, channel_limit: int | None) -> bool:
         # Лимит на канал нужен, чтобы большой канал не занял все слоты.
         # История, которую подтвердили несколько источников, — не его
         # «монополия», поэтому квоту канала она не тратит.
         shared = len(cluster.get("sources", ())) > 1
         if (
-            respect_channel
+            channel_limit is not None
             and not shared
-            and per_channel.get(cluster["channel"], 0) >= MAX_NEWS_PER_CHANNEL
+            and per_channel.get(cluster["channel"], 0) >= channel_limit
         ):
             return False
         key = story_franchise(cluster["text"])
@@ -544,17 +544,18 @@ def select_top_clusters(
     for cluster in clusters:
         if len(selected) >= limit:
             return selected
-        try_add(cluster, respect_channel=True)
+        try_add(cluster, MAX_NEWS_PER_CHANNEL)
 
-    # Слотов не хватило — ослабляем лимит на канал, но не на франшизу:
-    # две новости об одной вселенной в подборке выглядят как повтор.
+    # Слотов не хватило — ослабляем лимит на канал (на один пункт сверх
+    # квоты), но не снимаем его и не трогаем франшизу: две новости об одной
+    # вселенной в подборке выглядят как повтор.
     chosen = {id(cluster) for cluster in selected}
     for cluster in clusters:
         if len(selected) >= limit:
             break
         if id(cluster) in chosen:
             continue
-        if try_add(cluster, respect_channel=False):
+        if try_add(cluster, MAX_NEWS_PER_CHANNEL + 1):
             chosen.add(id(cluster))
 
     rejected = [cluster for key, cluster in below.items() if key not in chosen]
