@@ -36,5 +36,24 @@ class UnitAbbreviationTest(unittest.TestCase):
         self.assertTrue(any("предложений 3" in problem for problem in problems), problems)
 
 
+class BadUrlTest(unittest.TestCase):
+    """Пункт 5: битый URL не роняет кластеризацию."""
+
+    def post(self, text, channel):
+        return {"text": text, "channel": channel, "relative": 1.0, "adjusted": 1.0,
+                "views": 1000, "age_hours": 5.0}
+
+    def test_invalid_url_gives_empty_key(self):
+        self.assertEqual(m.canonical_url("https://[bad/x"), "")
+
+    def test_cluster_stories_survives_bad_url(self):
+        posts = [
+            self.post("Вышел трейлер «Фильма» (https://[bad/x).", "a"),
+            self.post("Студия отменила сиквел «Другого фильма».", "b"),
+        ]
+        clusters = m.cluster_stories(posts)
+        self.assertEqual(len(clusters), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

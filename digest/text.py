@@ -220,8 +220,13 @@ def canonical_url(url: str) -> str:
     url = (url or "").strip().strip(".,;:!?)]}\"'»")
     if not url:
         return ""
-    parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
-    host = (parsed.hostname or "").lower()
+    try:
+        parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+        host = (parsed.hostname or "").lower()
+    except (ValueError, TypeError):
+        # Битая ссылка в источнике («https://[bad/x») не должна ронять
+        # кластеризацию: она просто не опознаёт статью.
+        return ""
     if host.startswith("www."):
         host = host[4:]
     if not host:
