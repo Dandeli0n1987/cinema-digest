@@ -114,5 +114,27 @@ class UrlBracketsTest(unittest.TestCase):
         self.assertEqual(m.canonical_url("https://youtu.be/x)"), "youtube:x")
 
 
+class ShortTitleTest(unittest.TestCase):
+    """Пункт 9: «Тор» и «Дюны/Дюна» — одно название."""
+
+    def test_two_letter_title_not_empty(self):
+        self.assertNotEqual(m.quote_key("Тор"), "")
+
+    def test_tor_cases_match(self):
+        self.assertEqual(m.quote_key("Тора"), m.quote_key("Тор"))
+
+    def test_dune_cases_match(self):
+        keys = {m.quote_key(name) for name in ("Дюна", "Дюны", "Дюной")}
+        self.assertEqual(len(keys), 1)
+
+    def test_same_title_trailers_merged(self):
+        self.assertTrue(m.same_title_trailer("Вышел тизер «Дюны».", "Вышел тизер «Дюна»."))
+        self.assertTrue(m.same_title_trailer("Вышел тизер «Тора».", "Вышел тизер «Тор»."))
+
+    def test_phrase_title_survives_stemming(self):
+        self.assertEqual(m.quote_key("Эмили в Париже"), m.quote_key("Эмили в Париже"))
+        self.assertTrue(m.quote_key("Эмили в Париже"))
+
+
 if __name__ == "__main__":
     unittest.main()

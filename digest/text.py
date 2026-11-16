@@ -97,9 +97,22 @@ def stem_token(word: str) -> str:
     return word
 
 
+# Названия короче четырёх букв («Тор») тоже значимы, поэтому для
+# «ёлочек» — свой токен и основа от трёх букв: «дюна/дюны/дюной» → «дюн».
+QUOTE_TOKEN_RE = re.compile(r"[а-яёa-z0-9]{2,}")
+
+
+def quote_stem_token(word: str) -> str:
+    """Основа названия: окончание отрезается, но не короче трёх букв."""
+    for ending in WORD_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)]
+    return word
+
+
 def quote_key(title: str) -> str:
     """Название в кавычках без падежных окончаний: «Бегущего по лезвию» = «Бегущий по лезвию»."""
-    stems = [stem_token(word) for word in TOKEN_RE.findall(title.lower())]
+    stems = [quote_stem_token(word) for word in QUOTE_TOKEN_RE.findall(title.lower())]
     return " ".join(stems)
 
 
