@@ -354,6 +354,12 @@ def check_news_sentence(raw: str, source: str) -> tuple[str | None, list[str]]:
     links: list[str] = []
     dropped: list[str] = []
 
+    def keep(url: str, label: str) -> str:
+        links.append(
+            f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
+        )
+        return f"\x00{len(links) - 1}\x00"
+
     def stash(match: re.Match) -> str:
         url = html.unescape(match.group(1)).strip()
         label = re.sub(r"<[^>]+>", "", match.group(2)).strip()
@@ -363,15 +369,37 @@ def check_news_sentence(raw: str, source: str) -> tuple[str | None, list[str]]:
             # перегенерация, и часть дней пост оставался без ссылки вовсе.
             dropped.append(url)
             return label
-        links.append(
-            f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
-        )
-        return f"\x00{len(links) - 1}\x00"
+        return keep(url, label)
+
+    def stash_markdown(match: re.Match) -> str:
+        """Markdown-ссылка: свою нормализуем в <a>, чужую вырезаем."""
+        label, url = match.group(1).strip(), match.group(2).strip()
+        if canonical_url(url) not in allowed:
+            dropped.append(url)
+            return label
+        return keep(url, label)
+
+    def stash_bare(match: re.Match) -> str:
+        """Голый адрес: свой делаем кликабельным, чужой вырезаем."""
+        raw = match.group(0)
+        url = raw.rstrip(".,;:!?»\"'")
+        trailing = raw[len(url):]
+        if canonical_url(url) not in allowed:
+            dropped.append(url)
+            return trailing
+        return keep(url, url) + trailing
 
     text = LLM_LINK_RE.sub(stash, text)
+    text = MARKDOWN_LINK_RE.sub(stash_markdown, text)
+    text = URL_RE.sub(stash_bare, text)
     text = re.sub(r"<[^>]+>", "", text)
     if dropped:
-        LOG.info("Ссылка не из источника вырезана: %s", dropped[0][:80])
+        LOG.info(
+            "Ссылки не из источника вырезаны: %s",
+            ", ".join(url[:80] for url in dropped[:3]),
+        )
+        # «смотреть: .» — убираем осиротевший пробел перед пунктуацией.
+        text = re.sub(r"[ \t]+([.,;:!?…])", r"\1", text)
 
     if not text.strip():
         problems.append("пустая строка")
