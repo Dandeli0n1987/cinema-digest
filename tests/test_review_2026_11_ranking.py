@@ -111,3 +111,14 @@ class ChannelRelaxTest(unittest.TestCase):
             [cluster["text"] for cluster in picked],
             [cluster["text"] for cluster in clusters[: m.MAX_NEWS_PER_CHANNEL + 1]],
         )
+
+class FranchiseCaseTest(unittest.TestCase):
+    """M2: франшизы ловятся в падежных формах."""
+
+    def test_franchise_cases(self):
+        self.assertEqual(m.story_franchise("Сиквел «Аватара» выйдет в 2027."), "Аватар")
+        self.assertEqual(m.story_franchise("Новый сериал по «Поттеру»."), "Гарри Поттер")
+
+    def test_nominative_case_still_works(self):
+        self.assertEqual(m.story_franchise("«Аватар 3» выйдет в декабре."), "Аватар")
+        self.assertEqual(m.story_franchise("«Гарри Поттер» вернётся в кино."), "Гарри Поттер")

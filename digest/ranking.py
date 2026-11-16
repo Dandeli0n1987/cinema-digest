@@ -413,10 +413,10 @@ FRANCHISE_PATTERNS = (
     ),
     (
         "Гарри Поттер",
-        re.compile(r"Гарри Поттер|Хогвартс|\bПоттер\b", re.IGNORECASE),
+        re.compile(r"Гарри Поттер|Хогвартс|\bПоттер\w*\b", re.IGNORECASE),
     ),
     ("Дюна", re.compile(r"\bДюн[аеуы]\b", re.IGNORECASE)),
-    ("Аватар", re.compile(r"\bАватар\b", re.IGNORECASE)),
+    ("Аватар", re.compile(r"\bАватар\w*\b", re.IGNORECASE)),
     ("Форсаж", re.compile(r"Форсаж|Fast & Furious", re.IGNORECASE)),
     ("Голодные игры", re.compile(r"Голодн\w* игр", re.IGNORECASE)),
 )
