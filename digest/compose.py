@@ -464,10 +464,19 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
                     data = response.json()
                     candidates = data.get("candidates") or []
                     first = candidates[0] if candidates else {}
-                    parts = (first.get("content") or {}).get("parts") or []
-                    text = "".join(part.get("text", "") for part in parts).strip()
+                    if not isinstance(first, dict):
+                        first = {}
+                    content = first.get("content")
+                    parts = content.get("parts") if isinstance(content, dict) else None
+                    # API иногда присылает text: null или не строку — такой
+                    # ответ считаем пустым, а не роняем весь запуск.
+                    text = "".join(
+                        part["text"]
+                        for part in (parts or [])
+                        if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    ).strip()
                     finish = first.get("finishReason")
-                except (ValueError, IndexError, AttributeError):
+                except (ValueError, IndexError, AttributeError, TypeError):
                     text, finish = "", None
                 if finish == "MAX_TOKENS":
                     LOG.warning("Gemini %s: ответ оборван по лимиту токенов", model)
@@ -498,6 +507,19 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
 def yandex_model_uri(folder: str, name: str) -> str:
     """Полный URI модели: короткое имя дополняем каталогом, полный URI не трогаем."""
     return name if "://" in name else f"gpt://{folder}/{name}"
+
+
+def _message_text(content) -> str:
+    """Текст ответа OpenAI-совместимого API: строка или список частей."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
 
 
 def _call_yandex_model(
@@ -542,8 +564,8 @@ def _call_yandex_model(
                 data = response.json()
                 choice = data["choices"][0]
                 message = choice["message"]
-                text = (message.get("content") or "").strip()
-            except (ValueError, KeyError, IndexError, TypeError):
+                text = _message_text(message.get("content")).strip()
+            except Exception:  # noqa: BLE001
                 data = {}
                 choice = {}
                 message = {}
