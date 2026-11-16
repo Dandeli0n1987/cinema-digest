@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as m  # noqa: E402
+from digest import compose as compose_mod  # noqa: E402
 
 
 class UnitAbbreviationTest(unittest.TestCase):
@@ -91,6 +92,26 @@ class QueryParamsTest(unittest.TestCase):
             self.post("Студия показала постер «Второй картины» (https://site.example/news?id=2).", "b"),
         ]
         self.assertEqual(len(m.cluster_stories(posts)), 2)
+
+
+class UrlBracketsTest(unittest.TestCase):
+    """Пункт 7: «)» внутри адреса — часть ссылки, а не пунктуация."""
+
+    WIKI = "https://en.wikipedia.org/wiki/Dune_(2021_film)"
+
+    def test_canonical_url_keeps_paired_bracket(self):
+        self.assertEqual(m.canonical_url(self.WIKI), "en.wikipedia.org/wiki/Dune_(2021_film)")
+
+    def test_story_link_keeps_paired_bracket(self):
+        self.assertEqual(m.story_link(f"Подробности ({self.WIKI})"), self.WIKI)
+
+    def test_source_link_drops_unpaired_bracket(self):
+        links = compose_mod.source_news_links("Подробности: https://example.com/x)")
+        self.assertEqual([url for _, url in links], ["https://example.com/x"])
+
+    def test_plain_link_in_parentheses_unchanged(self):
+        self.assertEqual(m.story_link("Тизер (https://youtu.be/x)."), "https://youtu.be/x")
+        self.assertEqual(m.canonical_url("https://youtu.be/x)"), "youtube:x")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ from .text import (
     quote_key,
     stem_token,
     sentence_ends,
+    trim_url_punctuation,
     visible_length,
 )
 
@@ -79,7 +80,7 @@ def source_news_links(source: str) -> list[tuple[str, str]]:
     seen: set[str] = set()
 
     def add(label: str, url: str) -> None:
-        url = url.strip().rstrip('.,;:!?»"\'')
+        url = trim_url_punctuation(url)
         key = canonical_url(url)
         if not key or key in seen:
             return

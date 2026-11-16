@@ -211,6 +211,28 @@ def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
     return duplicate_reason(text, existing_texts, threshold) is not None
 
 
+# Завершающая пунктуация вокруг ссылки; парная закрывающая скобка —
+# наоборот, часть адреса (Wikipedia, IMDb).
+URL_TRAILING_PUNCT = ".,;:!?)]}\"'»"
+BRACKET_PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def trim_url_punctuation(url: str) -> str:
+    """Срезает хвостовую пунктуацию, не отрезая парную закрывающую скобку.
+
+    «…/wiki/Dune_(2021_film)» — скобка часть адреса, а «(https://youtu.be/x)» —
+    пунктуация вокруг ссылки.
+    """
+    url = (url or "").strip()
+    while url and url[-1] in URL_TRAILING_PUNCT:
+        char = url[-1]
+        opening = BRACKET_PAIRS.get(char)
+        if opening and url.count(opening) >= url.count(char):
+            break
+        url = url[:-1]
+    return url
+
+
 # Трекинг в query не опознаёт статью, а ?id=1 и ?id=2 — разные новости.
 TRACKING_QUERY_PARAMS = frozenset({"fbclid", "gclid", "yclid"})
 TRACKING_QUERY_PREFIXES = ("utm_",)
@@ -238,7 +260,7 @@ def canonical_url(url: str) -> str:
     сохраняет остальную query: на многих сайтах статья задаётся ?id=.
     Для YouTube сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
     """
-    url = (url or "").strip().strip(".,;:!?)]}\"'»")
+    url = trim_url_punctuation(url)
     if not url:
         return ""
     try:
@@ -275,7 +297,7 @@ TITLE_RE = re.compile(r"«[^»]{2,}»")
 def story_link(text: str) -> str | None:
     """Первая ссылка, которая опознаёт материал (не подпись канала)."""
     for url in URL_RE.findall(text):
-        url = url.rstrip(".,;:!?)]}\"'»")
+        url = trim_url_punctuation(url)
         if canonical_url(url):
             return url
     return None
