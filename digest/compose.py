@@ -630,13 +630,20 @@ def _call_yandex_model(
             )
             return None, False
 
-        if response.status_code in (401, 403):
+        if response.status_code == 401:
             LOG.warning(
-                "Yandex AI Studio [%s]: HTTP %s (ключ или каталог недоступны)",
+                "Yandex AI Studio [%s]: HTTP 401 (ключ или каталог недоступны)",
                 model_name,
-                response.status_code,
             )
             return None, True
+
+        if response.status_code == 403:
+            # 403 бывает запретом конкретной модели, а не ключа: пробуем следующую.
+            LOG.warning(
+                "Yandex AI Studio [%s]: HTTP 403 (модель запрещена)",
+                model_name,
+            )
+            return None, False
 
         if response.status_code in (400, 404):
             LOG.warning(

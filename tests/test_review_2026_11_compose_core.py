@@ -125,5 +125,46 @@ class ModelRotationTest(unittest.TestCase):
 
 
 
+
+class YandexStatusTest(unittest.TestCase):
+    """М5: 403 — недоступна модель, 401 — ошибка ключа."""
+
+    def response(self, status, text=""):
+        response = mock.Mock(status_code=status, headers={})
+        response.json.return_value = {"choices": [{"message": {"content": text}}]}
+        return response
+
+    def run_models(self, statuses):
+        calls = []
+
+        def fake_post(url, **kwargs):
+            name = kwargs["json"]["model"].rsplit("/", 1)[-1]
+            calls.append(name)
+            text = "1. Да." if statuses[name] == 200 else ""
+            return self.response(statuses[name], text)
+
+        cfg = make_cfg(
+            yandex_key="k",
+            yandex_folder="f",
+            yandex_models=("a", "b"),
+            yandex_base_url="https://yandex.example/v1",
+        )
+        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.time, "sleep"):
+            text = compose_mod.call_yandex(cfg, "prompt")
+        return text, calls
+
+    def test_403_tries_next_model(self):
+        text, calls = self.run_models({"a": 403, "b": 200})
+        self.assertEqual(text, "1. Да.")
+        self.assertEqual(calls, ["a", "b"])
+
+    def test_401_stops_models(self):
+        text, calls = self.run_models({"a": 401, "b": 200})
+        self.assertIsNone(text)
+        self.assertEqual(calls, ["a"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
