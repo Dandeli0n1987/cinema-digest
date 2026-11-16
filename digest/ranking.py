@@ -435,10 +435,14 @@ RUMOR_RE = re.compile(
 RUMOR_THEME = 0.7
 
 
+# «Слух подтвердился» — уже факт, а не слух. Но «не подтвердился» — наоборот.
+CONFIRMED_RE = re.compile(r"(?<!не )\bподтверд\w*", re.IGNORECASE)
+
+
 def is_rumor(text: str) -> bool:
     """Новость ссылается на слух, а не сообщает о случившемся."""
     lead = theme_lead(text)
-    if DENIAL_RE.search(lead):
+    if DENIAL_RE.search(lead) or CONFIRMED_RE.search(lead):
         return False
     return bool(RUMOR_RE.search(lead))
 

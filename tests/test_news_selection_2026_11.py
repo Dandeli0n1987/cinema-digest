@@ -111,6 +111,10 @@ class RumorThemeTest(unittest.TestCase):
         ]
         self.assertAlmostEqual(m.theme_for_cluster(text, ["a", "b"], different), base)
 
+    def test_confirmed_rumor_is_not_a_rumor(self):
+        self.assertFalse(m.is_rumor("Слухи о фильме подтвердились."))
+        self.assertTrue(m.is_rumor("Слухи о фильме не подтвердились."))
+
     def test_denial_is_not_a_rumor(self):
         text = "Студия опровергла слухи об отмене сериала."
         self.assertFalse(m.is_rumor(text))
