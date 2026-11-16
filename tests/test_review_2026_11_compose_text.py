@@ -90,5 +90,22 @@ class FallbackLinkTest(unittest.TestCase):
         self.assertNotIn("](", line)
 
 
+class RussianProperNounLinkTest(unittest.TestCase):
+    """M4: русское имя собственное — якорь ссылки, а не «источник»."""
+
+    SOURCE = "Подробности: https://variety.com/y"
+
+    def test_russian_name_is_anchor(self):
+        line = m.ensure_news_link(
+            "Режиссёр Иван Петров рассказал о съёмках.", self.SOURCE
+        )
+        self.assertIn('<a href="https://variety.com/y">Иван</a>', line)
+        self.assertNotIn(">источник</a>", line)
+
+    def test_no_proper_noun_still_source(self):
+        line = m.ensure_news_link("Съёмки начнутся в январе.", self.SOURCE)
+        self.assertIn('<a href="https://variety.com/y">источник</a>', line)
+
+
 if __name__ == "__main__":
     unittest.main()

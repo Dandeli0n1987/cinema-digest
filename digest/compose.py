@@ -66,7 +66,8 @@ INLINE_LINK_RE = re.compile(
 )
 ANCHOR_WORD_RE = re.compile(r"[\wЁё-]+|«[^»]+»")
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
-PROPER_NOUN_RE = re.compile(r"[A-Z][A-Za-z0-9&.-]{2,}")
+# Имя собственное — латиницей или кириллицей с заглавной: «Иван», «Pixar».
+PROPER_NOUN_RE = re.compile(r"[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9&.-]{2,}")
 HTML_LINK_RE = re.compile(r"<a\s+href=", re.IGNORECASE)
 
 
