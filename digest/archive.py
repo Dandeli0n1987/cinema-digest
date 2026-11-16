@@ -52,16 +52,19 @@ def build_record(
 ) -> dict:
     news = [{"from": "бот", "text": str(item)} for item in user_news]
     for item in news_details:
-        news.append(
-            {
-                "from": "каналы",
-                "text": item["text"],
-                "sources": list(item.get("sources", [])),
-                "score": round(float(item.get("score", 0.0)), 3),
-                "theme": item.get("theme"),
-                "weight": round(float(item.get("weight", 0.0)), 3),
-            }
-        )
+        entry = {
+            "from": "каналы",
+            "text": item["text"],
+            "sources": list(item.get("sources", [])),
+            "score": round(float(item.get("score", 0.0)), 3),
+            "theme": item.get("theme"),
+            "weight": round(float(item.get("weight", 0.0)), 3),
+        }
+        # Пост-источник: по нему «Главное за неделю» берёт фото новости.
+        # У старых записей его нет — тогда постер ищется по названию.
+        if item.get("permalink"):
+            entry["permalink"] = item["permalink"]
+        news.append(entry)
     return {
         "date": day.isoformat(),
         "published_at": published_at.replace(microsecond=0).isoformat(),

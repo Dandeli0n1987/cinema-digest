@@ -179,6 +179,9 @@ def weekly_candidates(posts: list[dict], today: dt.date) -> list[dict]:
                     "date": date,
                     "order": index,
                     "url": post.get("url"),
+                    # Пост-источник из записи бота: фото недельного поста
+                    # берётся из него, а не поиском по названию.
+                    "permalink": item.get("permalink") or "",
                 }
             )
     return candidates

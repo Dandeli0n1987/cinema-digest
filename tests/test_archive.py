@@ -24,7 +24,7 @@ class ArchiveTest(unittest.TestCase):
             writer="Gemini",
             user_news=["прислали боту"],
             news_details=[{"text": "Тизер «Эмили»", "sources": ["kp", "qw"], "score": 1.991,
-                           "theme": 1.4, "weight": 2.7874}],
+                           "theme": 1.4, "weight": 2.7874, "permalink": "https://t.me/kp/42"}],
             celebrities=[{"name": "Энн Хэтэуэй", "age": 44, "movies": "«Интерстеллар»", "photo_url": "x"}],
             premieres=[{"title": "Фильм", "kind": "фильм", "popularity": 40}],
         )
@@ -38,6 +38,7 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(rec["news"][0], {"from": "бот", "text": "прислали боту"})
         self.assertEqual(rec["news"][1]["sources"], ["kp", "qw"])
         self.assertEqual(rec["news"][1]["weight"], 2.787)
+        self.assertEqual(rec["news"][1]["permalink"], "https://t.me/kp/42")
         self.assertEqual(rec["celebrities"], [{"name": "Энн Хэтэуэй", "age": 44, "movies": "«Интерстеллар»"}])
         self.assertEqual(rec["premieres"], [{"title": "Фильм", "kind": "фильм"}])
 

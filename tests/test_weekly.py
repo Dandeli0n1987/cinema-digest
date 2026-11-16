@@ -168,6 +168,13 @@ class SelectTest(unittest.TestCase):
         self.assertFalse(weekly.weekly_already_posted({"weekly_post_date": "2026-11-08"}, SUNDAY))
         self.assertFalse(weekly.weekly_already_posted({"weekly_post_date": "мусор"}, SUNDAY))
 
+    def test_candidate_keeps_source_permalink(self):
+        """Фото недели берётся из поста-источника, пермалинк должен дойти до сборки."""
+        posts = [bot_post("2026-11-12", ["Вышел трейлер «Альфа»."])]
+        posts[0]["news"][0]["permalink"] = "https://t.me/qw/42"
+        items = weekly.select_weekly(posts, SUNDAY)
+        self.assertEqual(items[0]["permalink"], "https://t.me/qw/42")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,10 @@ from .text import (
 )
 
 
+# Пермалинк поста в веб-превью канала: `data-post="канал/номер"`.
+POST_PERMALINK_RE = re.compile(r'data-post="([A-Za-z0-9_]+/\d+)"')
+
+
 def parse_views(value: str) -> int:
     text = (
         value.strip()
@@ -218,6 +222,8 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
 
         age_hours = max(0.0, (now_utc - published).total_seconds() / 3600)
         views = parse_views(views_match.group(1)) if views_match else 0
+        permalink_match = POST_PERMALINK_RE.search(block)
+        permalink = f"https://t.me/{permalink_match.group(1)}" if permalink_match else ""
         # База для рейтинга — все посты страницы, включая старые, рекламу
         # и посты без текста: по двум-трём прошедшим фильтр медиана шумная.
         if views_match:
@@ -279,6 +285,10 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             "adjusted": age_adjusted_views(views, age_hours),
             "age_hours": age_hours,
             "channel": username,
+            # Пост-источник: если в тексте нет внешней ссылки, новость
+            # останется хотя бы со ссылкой на сам пост в канале. По нему же
+            # «Главное за неделю» берёт фото, не угадывая постер по названию.
+            "permalink": permalink,
         }
 
         duplicate_index = None
@@ -689,6 +699,7 @@ def get_top_channel_news(
                 "theme": cluster.get("theme"),
                 "weight": cluster.get("weight", 0.0),
                 "link_origin": cluster.get("link_origin", ""),
+                "permalink": cluster.get("permalink", ""),
             }
             for cluster in selected
         )

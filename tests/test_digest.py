@@ -177,15 +177,17 @@ class RankingTest(unittest.TestCase):
 
     def test_page_median_used(self):
         html_page = "".join(
-            f'<div class="tgme_widget_message_wrap"><div class="tgme_widget_message_text js">'
+            f'<div class="tgme_widget_message_wrap"><div class="tgme_widget_message" data-post="test/{index}">'
+            f'<div class="tgme_widget_message_text js">'
             f'{text}</div><span class="tgme_widget_message_views">{views}</span>'
-            f'<time datetime="{(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=age)).isoformat()}"></time></div>'
-            for text, views, age in (
+            f'<time datetime="{(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=age)).isoformat()}"></time>'
+            f'</div></div>'
+            for index, (text, views, age) in enumerate((
                 ("Студия Warner Bros. отменила сериал «Икс» после первого сезона, сообщает Deadline.", "1.2K", 3),
                 ("Старый пост про кино, который уже не попадает в окно свежести канала.", "4K", 60),
                 ("Ещё один старый пост про кино, который уже не попадает в окно свежести.", "4K", 70),
                 ("И третий старый пост про сериал, который тоже давно вне окна свежести.", "4K", 80),
-            )
+            ), 1)
         )
         response = mock.Mock(text=html_page)
         response.raise_for_status = mock.Mock()
@@ -197,6 +199,9 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(len(posts), 1)
         self.assertEqual(stats["_baseline_posts"], 4)
         self.assertGreater(stats["_baseline"], posts[0]["adjusted"] * 0.9)
+        # Пермалинк поста-источника: без него новость без внешней ссылки
+        # уходила в пост без единой ссылки.
+        self.assertEqual(posts[0]["permalink"], "https://t.me/test/1")
 
 
 class PreviousDigestTest(unittest.TestCase):
@@ -392,6 +397,37 @@ class LinksTest(unittest.TestCase):
         a = self.post("Вышел трейлер «Икс».", "rss")
         a["link"] = "https://t.me/+invite"
         self.assertEqual(m.borrow_link(a, [a]), "Вышел трейлер «Икс».")
+
+    def test_permalink_used_when_no_article(self):
+        """Пост канала без внешней ссылки: лучше ссылка на источник, чем никакой."""
+        a = self.post("Студия закрылась без объяснений.", "qw")
+        a["permalink"] = "https://t.me/qw/42"
+        self.assertEqual(
+            m.borrow_link(a, [a]),
+            "Студия закрылась без объяснений (https://t.me/qw/42).",
+        )
+
+    def test_article_link_beats_permalink(self):
+        a = self.post("Тизер «Эмили».", "film.ru")
+        a["link"] = "https://www.film.ru/news/emily"
+        b = self.post("Тизер «Эмили» вышел.", "qw")
+        b["permalink"] = "https://t.me/qw/42"
+        text = m.borrow_link(a, [a, b])
+        self.assertIn("film.ru/news/emily", text)
+        self.assertNotIn("t.me/qw/42", text)
+
+    def test_cluster_keeps_source_permalink(self):
+        posts = [
+            self.post("Тизер финального сезона «Эмили в Париже».", "qw", 1.2),
+            self.post("Тизер (https://youtu.be/abc) финала «Эмили в Париже». Шестой сезон.",
+                      "kp", 1.0),
+        ]
+        posts[0]["permalink"] = "https://t.me/qw/42"
+        posts[1]["permalink"] = "https://t.me/kp/7"
+        cluster = m.cluster_stories(posts)[0]
+        # Фото недели берётся из поста представителя — того, чей текст в посте.
+        self.assertEqual(cluster["channel"], "qw")
+        self.assertEqual(cluster["permalink"], "https://t.me/qw/42")
 
     def test_representative_borrows_link(self):
         posts = [

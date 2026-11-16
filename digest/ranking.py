@@ -57,7 +57,9 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
     Представителя выбирают по центральности, и им может оказаться
     пересказ без ссылки («Тизер финального сезона „Эмили в Париже“»),
     хотя у другого канала в той же истории есть ссылка на ролик.
-    Для трейлера предпочитаем ссылку на YouTube.
+    Для трейлера предпочитаем ссылку на YouTube. Если внешней ссылки нет
+    вовсе, остаётся пермалинк поста-источника: без ссылки новость
+    в канале не найти.
     """
     text = best["text"]
     origin = origin if origin is not None else {}
@@ -69,12 +71,20 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
         link = post.get("link") or ""
         return link if canonical_url(link) else None
 
+    def permalink(post: dict) -> str | None:
+        link = post.get("permalink") or ""
+        return link if canonical_url(link) else None
+
     # Сначала адрес статьи самого представителя (RSS): текст взят оттуда.
-    # Потом ссылки из текстов соседей, потом адреса их статей.
+    # Потом ссылки из текстов соседей, потом адреса их статей, и только
+    # в последнюю очередь — пермалинки постов в Telegram: посмотреть
+    # исходный пост лучше, чем не иметь ссылки совсем.
     others = [post for post in posts if post is not best]
     links = [(article_link(best), f"адрес статьи {best['channel']}")]
     links += [(story_link(post["text"]), f"из текста {post['channel']}") for post in others]
     links += [(article_link(post), f"адрес статьи {post['channel']}") for post in others]
+    links += [(permalink(best), f"пермалинк поста {best['channel']}")]
+    links += [(permalink(post), f"пермалинк поста {post['channel']}") for post in others]
     links = [(url, source) for url, source in links if url]
     if not links:
         origin["link"] = "нет ни в одном пересказе"
@@ -152,6 +162,13 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
         origin: dict = {}
         cluster["text"] = borrow_link(best, cluster["posts"], origin)
         cluster["link_origin"] = origin.get("link", "")
+        # Пост-источник — для фото к «Главному за неделю»: в нём лежит
+        # то же фото, что видел читатель канала, и не нужно угадывать постер
+        # по названию. Представитель мог прийти из RSS, поэтому берём первый
+        # пермалинк, который вообще есть в кластере.
+        cluster["permalink"] = best.get("permalink") or next(
+            (post.get("permalink") or "" for post in cluster["posts"]), ""
+        )
         cluster["channel"] = best["channel"]
         cluster["age_hours"] = best["age_hours"]
     return clusters
