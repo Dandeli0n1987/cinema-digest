@@ -62,3 +62,32 @@ class ClusterAllPostsTest(unittest.TestCase):
         clusters = m.cluster_stories(posts)
         self.assertEqual(len(clusters), 1)
         self.assertEqual(clusters[0]["score"], 3)
+
+class ThemeRegexTest(unittest.TestCase):
+    """Пункт 13: мажорные слова в точных формах, имена режиссёров — с границами."""
+
+    def test_adjectives_are_not_major_events(self):
+        # «отменный», «умеренный», «закрытый показ» — не отмена, не смерть и не закрытие.
+        for text in (
+            "«Дюна 3» — отменный блокбастер, который стоит ждать.",
+            "Фильм получил умеренный успех в прокате.",
+            "Закрытый показ «Дюны 3» прошёл в Лос-Анджелесе.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+
+    def test_review_weighs_like_trailer(self):
+        self.assertEqual(
+            m.significance_factor("Рецензия: провальная игра актёров портит фильм."),
+            m.TRAILER_THEME,
+        )
+
+    def test_director_names_need_word_boundaries(self):
+        # «Бойлер» и «Маликов» — не Бойл и не Малик.
+        self.assertEqual(m.significance_factor("Трейлер фильма «Бойлер»."), m.TRAILER_THEME)
+        self.assertEqual(m.significance_factor("Вышел трейлер «Маликов»."), m.TRAILER_THEME)
+        # Падежные формы известного режиссёра по-прежнему дают 1.6.
+        self.assertEqual(
+            m.significance_factor("Вышел трейлер «Дюны 3» Дени Вильнёва."),
+            m.TRAILER_DIRECTOR_THEME,
+        )
