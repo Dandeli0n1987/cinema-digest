@@ -13,7 +13,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as m  # noqa: E402
-from digest import compose as compose_mod  # noqa: E402
 
 
 class ForeignBareAndMarkdownLinkTest(unittest.TestCase):
@@ -105,6 +104,32 @@ class RussianProperNounLinkTest(unittest.TestCase):
     def test_no_proper_noun_still_source(self):
         line = m.ensure_news_link("Съёмки начнутся в январе.", self.SOURCE)
         self.assertIn('<a href="https://variety.com/y">источник</a>', line)
+
+
+class ShortenNewsTextTest(unittest.TestCase):
+    """M7: обрезка не рвёт слово/URL, когда до лимита нет пробела."""
+
+    def test_no_space_before_limit_cuts_at_word_boundary(self):
+        text = "https://example.com/" + "a" * 200 + " продолжение новости ещё"
+        result = m.shorten_news_text(text, limit=100)
+        self.assertTrue(result.endswith("…"))
+        # Первый токен (адрес) остаётся целым, обрезки посреди него нет.
+        self.assertEqual(result, text.split(" ")[0] + "…")
+        self.assertNotIn("…", text.split(" ")[0])
+
+    def test_text_without_spaces_returned_as_is(self):
+        text = "словобезпробелов" * 10
+        result = m.shorten_news_text(text, limit=20)
+        self.assertEqual(result, text + "…")
+
+    def test_space_before_limit_still_works(self):
+        text = "Вышел трейлер «Дюны», подробности в материале. Второе предложение."
+        self.assertEqual(
+            m.shorten_news_text(text, limit=60),
+            "Вышел трейлер «Дюны», подробности в материале.",
+        )
+        text2 = "а" * 60 + " " + "б" * 60
+        self.assertEqual(m.shorten_news_text(text2, limit=100), "а" * 60 + "…")
 
 
 if __name__ == "__main__":

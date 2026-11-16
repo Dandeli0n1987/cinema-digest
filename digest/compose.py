@@ -53,9 +53,16 @@ def shorten_news_text(text: str, limit: int = 320) -> str:
 
     window = text[:limit]
     cut = window.rfind(" ")
-    if cut < min_useful:
-        cut = limit
-    return window[:cut].rstrip(" ,;:-—") + "…"
+    if cut >= min_useful:
+        return window[:cut].rstrip(" ,;:-—") + "…"
+
+    # До лимита пробела нет: не режем слово или URL на полуслове — берём
+    # ближайший пробел после лимита, даже если строка станет чуть длиннее.
+    next_space = text.find(" ", limit)
+    if next_space != -1:
+        return text[:next_space].rstrip(" ,;:-—") + "…"
+    # Пробелов нет вовсе — резать нечего, отдаём текст как есть.
+    return text + "…"
 
 
 # Ссылка в тексте новости после разбора канала: «слово (https://...)».
