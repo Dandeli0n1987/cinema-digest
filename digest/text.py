@@ -211,11 +211,32 @@ def is_duplicate(text: str, existing_texts, threshold: float = 0.5) -> bool:
     return duplicate_reason(text, existing_texts, threshold) is not None
 
 
+# Трекинг в query не опознаёт статью, а ?id=1 и ?id=2 — разные новости.
+TRACKING_QUERY_PARAMS = frozenset({"fbclid", "gclid", "yclid"})
+TRACKING_QUERY_PREFIXES = ("utm_",)
+
+
+def _is_tracking_param(name: str) -> bool:
+    lower = name.lower()
+    return lower.startswith(TRACKING_QUERY_PREFIXES) or lower in TRACKING_QUERY_PARAMS
+
+
+def _query_key(query: str) -> str:
+    """Query без трекинга; порядок параметров сохраняется."""
+    pairs = [
+        (name, value)
+        for name, value in urllib.parse.parse_qsl(query, keep_blank_values=True)
+        if not _is_tracking_param(name)
+    ]
+    return "?" + urllib.parse.urlencode(pairs) if pairs else ""
+
+
 def canonical_url(url: str) -> str:
     """Оставляет от ссылки только то, что опознаёт статью.
 
-    Убирает протокол, www, utm-метки и хвостовую пунктуацию. Для YouTube
-    сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
+    Убирает протокол, www, трекинг-метки и хвостовую пунктуацию, но
+    сохраняет остальную query: на многих сайтах статья задаётся ?id=.
+    Для YouTube сводит youtu.be/ID и youtube.com/watch?v=ID к одному ключу.
     """
     url = (url or "").strip().strip(".,;:!?)]}\"'»")
     if not url:
@@ -242,8 +263,8 @@ def canonical_url(url: str) -> str:
         return f"youtube:{video}" if video else host
     if host.endswith("youtube.com"):
         video = urllib.parse.parse_qs(parsed.query).get("v", [""])[0]
-        return f"youtube:{video}" if video else f"{host}{path}"
-    return f"{host}{path}"
+        return f"youtube:{video}" if video else f"{host}{path}{_query_key(parsed.query)}"
+    return f"{host}{path}{_query_key(parsed.query)}"
 
 
 # Слово, к которому естественно привязать ссылку на ролик.

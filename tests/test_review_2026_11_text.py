@@ -55,5 +55,43 @@ class BadUrlTest(unittest.TestCase):
         self.assertEqual(len(clusters), 2)
 
 
+class QueryParamsTest(unittest.TestCase):
+    """Пункт 6: query опознаёт статью, трекинг — нет."""
+
+    def post(self, text, channel):
+        return {"text": text, "channel": channel, "relative": 1.0, "adjusted": 1.0,
+                "views": 1000, "age_hours": 5.0}
+
+    def test_different_ids_are_different_articles(self):
+        self.assertNotEqual(
+            m.canonical_url("https://site.example/news?id=1"),
+            m.canonical_url("https://site.example/news?id=2"),
+        )
+
+    def test_utm_stripped_from_key(self):
+        self.assertEqual(
+            m.canonical_url("https://site.example/news?id=1&utm_source=tg&utm_medium=post"),
+            m.canonical_url("https://site.example/news?id=1"),
+        )
+        self.assertEqual(m.canonical_url("https://site.example/news?utm_source=tg"),
+                         "site.example/news")
+        for tracking in ("fbclid=1", "gclid=2", "yclid=3"):
+            self.assertEqual(
+                m.canonical_url(f"https://site.example/news?{tracking}"),
+                "site.example/news",
+            )
+
+    def test_youtube_still_collapsed(self):
+        self.assertEqual(m.canonical_url("https://youtu.be/x"), "youtube:x")
+        self.assertEqual(m.canonical_url("https://www.youtube.com/watch?v=x&t=10"), "youtube:x")
+
+    def test_cluster_stories_keeps_query_distinct(self):
+        posts = [
+            self.post("Вышел трейлер «Первого фильма» (https://site.example/news?id=1).", "a"),
+            self.post("Студия показала постер «Второй картины» (https://site.example/news?id=2).", "b"),
+        ]
+        self.assertEqual(len(m.cluster_stories(posts)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
