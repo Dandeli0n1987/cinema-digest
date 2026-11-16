@@ -37,6 +37,23 @@ class UnitAbbreviationTest(unittest.TestCase):
         self.assertTrue(any("предложений 3" in problem for problem in problems), problems)
 
 
+class UrlPunctuationInLeadTest(unittest.TestCase):
+    """Точка после ссылки не переносит во второе предложение чужой факт."""
+
+    TEXT = (
+        "Два боевика ударили примерно по одной высоте на старте проката "
+        "(https://t.me/greengrassreal/44738). «Призрачный солдат» собрал 5.2 млн."
+    )
+
+    def test_lead_sentence_ends_after_link(self):
+        lead = m.lead_sentence(self.TEXT)
+        self.assertIn("старте проката", lead)
+        self.assertNotIn("Призрачный", lead)
+
+    def test_theme_uses_only_first_sentence(self):
+        self.assertEqual(m.significance_factor(self.TEXT), m.NEUTRAL_THEME)
+
+
 class BadUrlTest(unittest.TestCase):
     """Пункт 5: битый URL не роняет кластеризацию."""
 

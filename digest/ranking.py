@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import re
+import urllib.parse
 
 from .constants import (
     LOG,
     MAX_NEWS_PER_CHANNEL,
+    OFFICIAL_SOURCE_HOSTS,
+    PRIMARY_SOURCE_HOSTS,
     VIEWS_HALF_AGE_HOURS,
     VIEWS_MIN_AGE_HOURS,
 )
 from .text import (
+    URL_RE,
     attach_link,
     canonical_url,
     canonical_urls,
     duplicate_reason,
     lead_sentence,
     lead_titles,
+    remove_links,
     story_entities,
     story_entities_ordered,
-    story_link,
+    trim_url_punctuation,
 )
 
 
@@ -49,6 +54,122 @@ def is_trailer_lead(text: str) -> bool:
     return any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER)
 
 
+# Ролик, а не статья: для такой новости ссылка на YouTube важнее любой статьи.
+# «Отрывок» и «фрагмент» — тоже видео, хотя темой остаются нейтральными.
+VIDEO_LEAD_RE = re.compile(
+    r"\b(?:трейлер|тизер|отрывок|фрагмент|ролик|видео)\w*", re.IGNORECASE
+)
+
+
+def is_video_lead(text: str) -> bool:
+    """В первом предложении новости речь о ролике (трейлер, отрывок, тизер)."""
+    lead = lead_sentence(text)
+    return bool(VIDEO_LEAD_RE.search(lead))
+
+
+def link_host(url: str) -> str:
+    """Домен ссылки без www; пустая строка, если адрес битый."""
+    try:
+        parsed = urllib.parse.urlsplit(url if "://" in url else "https://" + url)
+        host = (parsed.hostname or "").lower()
+    except (ValueError, TypeError):
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _domain_in(host: str, domains) -> bool:
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
+
+
+def link_rank(url: str, video: bool = False) -> int | None:
+    """Насколько ссылка годится в пост: меньше — лучше, None — не годится.
+
+    Для ролика первым идёт YouTube, для обычной новости — первоисточник
+    (Deadline, THR, Variety): перепечатку из канала или русской новостной
+    ленты в пост не ставим.
+    """
+    host = link_host(url)
+    if not host:
+        return None
+    if host == "youtu.be" or host.endswith("youtube.com"):
+        return 0 if video else 2
+    if _domain_in(host, PRIMARY_SOURCE_HOSTS):
+        return 1 if video else 0
+    if _domain_in(host, OFFICIAL_SOURCE_HOSTS):
+        return 2 if video else 1
+    return None
+
+
+def _post_links(post: dict) -> list[tuple[str, str]]:
+    """Ссылки поста с пометкой, откуда они: из текста или адрес статьи RSS."""
+    links: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in URL_RE.findall(post.get("text", "")):
+        url = trim_url_punctuation(raw)
+        key = canonical_url(url)
+        if key and key not in seen:
+            seen.add(key)
+            links.append((url, "из текста"))
+    link = trim_url_punctuation(post.get("link") or "")
+    key = canonical_url(link)
+    if key and key not in seen:
+        links.append((link, "адрес статьи"))
+    return links
+
+
+def post_link_rank(post: dict) -> int | None:
+    """Лучшая допустимая ссылка поста (None — только перепечатки и каналы)."""
+    video = is_video_lead(post.get("text", ""))
+    ranks = [
+        rank
+        for url, _ in _post_links(post)
+        for rank in (link_rank(url, video),)
+        if rank is not None
+    ]
+    return min(ranks) if ranks else None
+
+
+def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> str:
+    """Текст представителя с лучшей ссылкой на первоисточник.
+
+    Ссылки перепечаток (t.me-каналы, film.ru, kinonews и т.п.) из текста
+    вырезаются: автор копирует оттуда новости и не хочет на них ссылаться.
+    Из всех пересказов истории выбирается самая достойная ссылка: для ролика
+    — YouTube, иначе — первоисточник (Deadline, THR, Variety). Если ссылки
+    на первоисточник нет, новость выходит без ссылки, а не с перепечаткой.
+    """
+    origin = origin if origin is not None else {}
+    video = is_video_lead(best.get("text", ""))
+    candidates: dict[str, tuple[int, str, str]] = {}
+    for post in posts:
+        channel = post.get("channel", "")
+        for url, kind in _post_links(post):
+            rank = link_rank(url, video)
+            if rank is None:
+                continue
+            key = canonical_url(url)
+            source = f"{kind} {channel}"
+            if key not in candidates or rank < candidates[key][0]:
+                candidates[key] = (rank, url, source)
+
+    chosen = min(candidates.values(), key=lambda item: item[0]) if candidates else None
+    text = remove_links(best["text"])
+    if chosen is not None:
+        rank, url, source = chosen
+        if canonical_url(url) not in canonical_urls(text):
+            text = attach_link(text, url)
+        if rank == 0 and video:
+            label = "youtube"
+        elif _domain_in(link_host(url), OFFICIAL_SOURCE_HOSTS):
+            label = "официальный источник"
+        else:
+            label = "первоисточник"
+        origin["link"] = f"{label}, {source}"
+    else:
+        origin["link"] = "нет ссылки на первоисточник"
+    return text
+
+
 def same_title_trailer(text_a: str, text_b: str) -> bool:
     """Два трейлера одного тайтла — одна история.
 
@@ -60,52 +181,6 @@ def same_title_trailer(text_a: str, text_b: str) -> bool:
     if not (is_trailer_lead(text_a) and is_trailer_lead(text_b)):
         return False
     return bool(lead_titles(text_a) & lead_titles(text_b))
-
-
-def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> str:
-    """Текст представителя; если в нём нет ссылки — со ссылкой соседа.
-
-    Представителя выбирают по центральности, и им может оказаться
-    пересказ без ссылки («Тизер финального сезона „Эмили в Париже“»),
-    хотя у другого канала в той же истории есть ссылка на ролик.
-    Для трейлера предпочитаем ссылку на YouTube. Если внешней ссылки нет
-    вовсе, остаётся пермалинк поста-источника: без ссылки новость
-    в канале не найти.
-    """
-    text = best["text"]
-    origin = origin if origin is not None else {}
-    if story_link(text):
-        origin["link"] = f"из текста {best['channel']}"
-        return text
-
-    def article_link(post: dict) -> str | None:
-        link = post.get("link") or ""
-        return link if canonical_url(link) else None
-
-    def permalink(post: dict) -> str | None:
-        link = post.get("permalink") or ""
-        return link if canonical_url(link) else None
-
-    # Сначала адрес статьи самого представителя (RSS): текст взят оттуда.
-    # Потом ссылки из текстов соседей, потом адреса их статей, и только
-    # в последнюю очередь — пермалинки постов в Telegram: посмотреть
-    # исходный пост лучше, чем не иметь ссылки совсем.
-    others = [post for post in posts if post is not best]
-    links = [(article_link(best), f"адрес статьи {best['channel']}")]
-    links += [(story_link(post["text"]), f"из текста {post['channel']}") for post in others]
-    links += [(article_link(post), f"адрес статьи {post['channel']}") for post in others]
-    links += [(permalink(best), f"пермалинк поста {best['channel']}")]
-    links += [(permalink(post), f"пермалинк поста {post['channel']}") for post in others]
-    links = [(url, source) for url, source in links if url]
-    if not links:
-        origin["link"] = "нет ни в одном пересказе"
-        return text
-    if is_trailer_lead(text):
-        # Для трейлера ролик важнее статьи о нём (сортировка устойчивая).
-        links.sort(key=lambda item: "youtu" not in item[0])
-    url, source = links[0]
-    origin["link"] = source
-    return attach_link(text, url)
 
 
 def story_origin(post: dict) -> str:
@@ -204,9 +279,11 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
             )
 
     # Представитель: сначала тип поста (трейлер > обычный пост > кадр/постер),
-    # затем «центральность» — больше имён, которые встречаются и в других
-    # постах кластера. Иначе сага про увольнение Ганна могла бы выйти строкой
-    # «Эллисон вёл переговоры», а кадр с длинной подписью — обойти трейлер.
+    # затем ссылка на первоисточник (текст с ней и пересказывать, и публиковать
+    # полезнее), затем «центральность» — больше имён, которые встречаются
+    # и в других постах кластера. Иначе сага про увольнение Ганна могла бы
+    # выйти строкой «Эллисон вёл переговоры», а кадр с длинной подписью —
+    # обойти трейлер.
     for cluster in clusters:
         frequency: dict[str, int] = {}
         for post in cluster["posts"]:
@@ -216,6 +293,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
             cluster["posts"],
             key=lambda post: (
                 post_value(post)[0],
+                post_value(post)[1],
                 sum(frequency[entity] for entity in story_entities(post["text"])),
                 post["relative"],
                 len(post["text"]),
@@ -564,11 +642,13 @@ def theme_for_cluster(text: str, sources, posts=None) -> float:
     return theme
 
 
-def post_value(post: dict) -> tuple[int, int, int]:
+def post_value(post: dict) -> tuple[int, int, int, int]:
     """Чем полезнее пост при выборе между дублями.
 
-    Трейлер информативнее кадра или постера, а при равной теме решают
-    просмотры и объём текста.
+    Трейлер информативнее кадра или постера; при равном типе поста
+    предпочтителен пересказ со ссылкой на первоисточник (иначе дубль без
+    ссылки вытеснял пост с YouTube-роликом — так у «Гарри Поттера» пропал
+    прямой адрес отрывка), затем решают просмотры и объём текста.
     """
     text = post["text"]
     lead = lead_sentence(text)
@@ -578,7 +658,9 @@ def post_value(post: dict) -> tuple[int, int, int]:
         kind = 0
     else:
         kind = 1
-    return kind, post["views"], len(text)
+    rank = post_link_rank(post)
+    link_score = 3 - rank if rank is not None else 0
+    return kind, link_score, post["views"], len(text)
 
 
 def story_franchise(text: str) -> str | None:
@@ -628,6 +710,33 @@ def cluster_weight(cluster: dict) -> float:
     return cluster["score"] * theme
 
 
+# Сборы и касса: в одном посте допустима только одна такая новость.
+# 16.11 в пост попали и «два боевика на старте проката», и «Скрудж» —
+# автор назвал это недопустимым. Провал/убытки — мажор, его лимит не трогает.
+BOX_OFFICE_RE = re.compile(
+    r"\bкассов\w*|\bбокс-офис\w*|\bсбор(?:ы|ов|ам|ах|а|у|е)?\b|"
+    r"\b(?:собрал|заработал)\w*[^.]{0,30}?(?:\d|млн|млрд|тыс)|"
+    r"(?:\d|млн|млрд|тыс)[^.]{0,30}?\b(?:собрал|заработал)\w*|"
+    r"\b(?:миров\w*|домашн\w*|стартов\w*|старт\w*)\s+(?:касс\w*|сбор\w*|прокат\w*)|"
+    r"\bлидер\w*\s+прокат",
+    re.IGNORECASE,
+)
+
+
+def is_box_office_news(text: str) -> bool:
+    """Новость о кассе и сборах, а не о крупном событии вокруг проката."""
+    lead = theme_lead(text)
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
+        return False
+    return bool(BOX_OFFICE_RE.search(lead))
+
+
+# Дневная тема сборов: в недельном выпуске касса остаётся 1.4 (решение 15.11),
+# а в ежедневном это рядовая новость, а не событие уровня трейлера. 16.11
+# автор удивился, что сборы — «самое интересное» в подборке.
+BOX_OFFICE_DAILY_THEME = 1.0
+
+
 def select_top_clusters(
     clusters: list[dict],
     limit: int,
@@ -645,6 +754,7 @@ def select_top_clusters(
     per_channel: dict[str, int] = {}
     used_franchises: set[str] = set()
     used_subjects: set[str] = set()
+    used_box_office = False
     below: dict[int, dict] = {}
 
     def good_enough(cluster: dict) -> bool:
@@ -653,6 +763,7 @@ def select_top_clusters(
         return len(selected) < min_count or cluster_weight(cluster) >= min_weight
 
     def try_add(cluster: dict, channel_limit: int | None) -> bool:
+        nonlocal used_box_office
         # Лимит на канал нужен, чтобы большой канал не занял все слоты.
         # История, которую подтвердили несколько источников, — не его
         # «монополия», поэтому квоту канала она не тратит.
@@ -675,6 +786,12 @@ def select_top_clusters(
         if not good_enough(cluster):
             below.setdefault(id(cluster), cluster)
             return False
+        box_office = is_box_office_news(cluster["text"])
+        if box_office and used_box_office:
+            LOG.info(
+                "Пропуск второй новости про сборы: %s", cluster["text"][:90]
+            )
+            return False
         selected.append(cluster)
         if len(cluster.get("sources", ())) <= 1:
             per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
@@ -682,6 +799,8 @@ def select_top_clusters(
             used_franchises.add(key)
         if subject:
             used_subjects.add(subject)
+        if box_office:
+            used_box_office = True
         return True
 
     for cluster in clusters:

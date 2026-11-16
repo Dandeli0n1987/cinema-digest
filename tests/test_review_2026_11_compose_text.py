@@ -109,13 +109,16 @@ class RussianProperNounLinkTest(unittest.TestCase):
 class ShortenNewsTextTest(unittest.TestCase):
     """M7: обрезка не рвёт слово/URL, когда до лимита нет пробела."""
 
-    def test_no_space_before_limit_cuts_at_word_boundary(self):
+    def test_long_url_does_not_eat_budget(self):
         text = "https://example.com/" + "a" * 200 + " продолжение новости ещё"
+        # Адрес не виден читателю, поэтому в бюджет не входит и не режется.
+        self.assertEqual(m.shorten_news_text(text, limit=100), text)
+
+    def test_long_word_stays_whole(self):
+        text = "а" * 200 + " хвост новости"
         result = m.shorten_news_text(text, limit=100)
-        self.assertTrue(result.endswith("…"))
-        # Первый токен (адрес) остаётся целым, обрезки посреди него нет.
-        self.assertEqual(result, text.split(" ")[0] + "…")
-        self.assertNotIn("…", text.split(" ")[0])
+        self.assertEqual(result, "а" * 200 + "…")
+        self.assertNotIn("…", result[:-1])
 
     def test_text_without_spaces_returned_as_is(self):
         text = "словобезпробелов" * 10

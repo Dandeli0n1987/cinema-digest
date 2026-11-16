@@ -40,6 +40,46 @@ DEFAULT_CHANNEL_URLS = (DEFAULT_CHANNEL_URL, "https://t.me/s/qewbsnews")
 DEFAULT_DIGEST_URL = "https://t.me/s/vestnikkino"
 
 
+# Ссылки в посте — только на первоисточник. Перепечатки из телеграм-каналов
+# и русских новостных сайтов (film.ru, kinonews, kg-portal, intermedia) не
+# ставим: автор копирует оттуда новости, ссылаться на них не нужно. Deadline,
+# THR, Variety и т.п. — сами источник новости, их можно.
+PRIMARY_SOURCE_HOSTS = frozenset(
+    """
+    deadline.com hollywoodreporter.com variety.com screendaily.com
+    indiewire.com thewrap.com ew.com empireonline.com rollingstone.com
+    reuters.com apnews.com bbc.com bbc.co.uk nytimes.com theguardian.com
+    boxofficemojo.com the-numbers.com
+    """.split()
+)
+
+
+# Официальные площадки студий и сервисов: их страница — тоже первоисточник
+# (ролик, анонс, дата выхода), в отличие от пересказа в новостном канале.
+OFFICIAL_SOURCE_HOSTS = frozenset(
+    """
+    youtube.com youtu.be netflix.com disney.com disneyplus.com warnerbros.com
+    sonypictures.com universalpictures.com paramount.com paramountplus.com
+    apple.com primevideo.com amazon.com hbomax.com max.com hulu.com a24films.com
+    lionsgate.com pixar.com marvel.com dc.com focusfeatures.com
+    searchlightpictures.com 20thcenturystudios.com wbd.com peacocktv.com
+    x.com twitter.com instagram.com threads.net
+    """.split()
+)
+
+
+# Сколько предложений допустимо в строке новости. Обычная новость и мнение —
+# одно: «слишком большой и мудрёный текст» из отзыва 16.11. Второе короткое
+# предложение — только у мажора и трейлера, где без него теряется факт.
+NEWS_MAX_SENTENCES = {
+    "мажор": 2,
+    "трейлер": 2,
+    "реакция": 1,
+    "обычная": 1,
+    "кастинг/мнение": 1,
+}
+
+
 # Сколько новостей максимум брать с одного канала, чтобы пост не был монологом.
 MAX_NEWS_PER_CHANNEL = 2
 

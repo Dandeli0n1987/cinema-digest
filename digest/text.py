@@ -66,7 +66,7 @@ def strip_tags(value: str) -> str:
 
 
 def clean_words(text: str) -> set[str]:
-    text = URL_RE.sub(" ", text)
+    text = without_urls(text)
     return {
         word
         for word in TOKEN_RE.findall(text.lower())
@@ -160,7 +160,7 @@ def sentence_ends(text: str):
 
 def lead_sentence(text: str) -> str:
     """Первое предложение без ссылок: главный факт новости."""
-    text = URL_RE.sub(" ", text)
+    text = without_urls(text)
     end = next(sentence_ends(text), None)
     return text[:end] if end else text
 
@@ -244,6 +244,24 @@ def trim_url_punctuation(url: str) -> str:
             break
         url = url[:-1]
     return url
+
+
+def without_urls(text: str) -> str:
+    """Убирает адреса, но оставляет пунктуацию после них.
+
+    URL_RE съедает «).» в конце ссылки, и без этого первое предложение
+    сливалось со вторым: «Два боевика… старте проката (url). «Призрачный
+    солдат» собрал…» становилось одним предложением, а тема новости
+    считалась по чужому факту из второй фразы.
+    """
+    def keep_tail(match: re.Match) -> str:
+        raw = match.group(0)
+        url = trim_url_punctuation(raw)
+        return raw[len(url):] or " "
+
+    text = URL_RE.sub(keep_tail, text)
+    text = re.sub(r"\(\s*\)", "", text)
+    return re.sub(r"\s+([.,;:!?…])", r"\1", text)
 
 
 # Трекинг в query не опознаёт статью, а ?id=1 и ?id=2 — разные новости.
@@ -333,6 +351,37 @@ def attach_link(text: str, url: str) -> str:
     return f"{text[:cut]} ({url}){text[cut:]}"
 
 
+def remove_links(text: str) -> str:
+    """Убирает все ссылки и скобки от них, не ломая предложение.
+
+    Нужно, чтобы в пост не попадали адреса перепечаток из каналов
+    и новостных сайтов: разрешённую ссылку на первоисточник потом
+    прикрепляет attach_link.
+    """
+    out: list[str] = []
+    pos = 0
+    for match in URL_RE.finditer(text):
+        start, end = match.span()
+        raw = match.group(0)
+        url = trim_url_punctuation(raw)
+        tail = raw[len(url):]
+        prefix = text[pos:start]
+        # «слово (url)»: заодно убираем открывающую скобку, иначе остаётся «( ».
+        stripped = prefix.rstrip(" \t")
+        if stripped.endswith("(") and tail.startswith(")"):
+            prefix = stripped[:-1]
+            tail = tail[1:]
+        out.append(prefix)
+        out.append(tail)
+        pos = end
+    out.append(text[pos:])
+    text = "".join(out)
+    text = re.sub(r"\(\s*\)", "", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([.,;:!?…])", r"\1", text)
+    return text.strip()
+
+
 def canonical_urls(text: str) -> set[str]:
     return {
         key
@@ -360,7 +409,7 @@ ENTITY_STOP_PREFIXES = frozenset(
 def story_entities_ordered(text: str) -> list[str]:
     """Имена, названия и студии в порядке появления — без падежных окончаний."""
     entities: list[str] = []
-    for match in ENTITY_RE.finditer(URL_RE.sub(" ", text)):
+    for match in ENTITY_RE.finditer(without_urls(text)):
         words = match.group(1).split()
         if words[0].lower() in ENTITY_STOP_PREFIXES:
             continue

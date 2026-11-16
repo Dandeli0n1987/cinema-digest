@@ -373,21 +373,24 @@ class ForecastAndMergeTest(unittest.TestCase):
 
 
 class LinksTest(unittest.TestCase):
-    """Ссылки не теряются: ни при выборе пересказа, ни у модели, ни в запасном варианте."""
+    """Ссылки ведут только на первоисточник, а не на перепечатку."""
 
     def post(self, text, channel, relative=1.0):
         return {"text": text, "channel": channel, "relative": relative, "adjusted": relative,
                 "views": 1000, "age_hours": 5.0}
 
-    def test_rss_only_story_gets_article_link(self):
-        """12.11: «Как приручить лису» из intermedia и film.ru вышла без ссылки."""
+    def test_rss_republisher_link_is_not_used(self):
+        """film.ru и intermedia перепечатывают новости — ссылаться на них нельзя."""
         a = self.post("Основной трейлер «Как приручить лису-2». Okko выпустил трейлер второго сезона.",
                       "film.ru", 1.0)
         a["link"] = "https://www.film.ru/news/lisa-2"
         b = self.post("Okko показал трейлер второго сезона «Как приручить лису».", "intermedia.ru", 1.0)
         b["link"] = "https://www.intermedia.ru/news/123"
-        text = m.borrow_link(a, [a, b])
-        self.assertIn("трейлер (https://www.film.ru/news/lisa-2)", text)
+        origin = {}
+        text = m.borrow_link(a, [a, b], origin)
+        self.assertNotIn("film.ru", text)
+        self.assertNotIn("intermedia", text)
+        self.assertEqual(origin["link"], "нет ссылки на первоисточник")
 
     def test_trailer_prefers_youtube_over_article(self):
         """«Эмили в Париже»: статья film.ru есть, но ролик на YouTube у Кинопоиска важнее."""
@@ -397,27 +400,34 @@ class LinksTest(unittest.TestCase):
                       "kinopoisk_soon")
         self.assertIn("(https://www.youtube.com/watch?v=-t8LxYQrj70)", m.borrow_link(a, [a, b]))
 
+    def test_primary_source_link_kept(self):
+        a = self.post("«Скрудж» дебютировал в мировом прокате с 42 млн долларов.", "kp")
+        a["link"] = "https://variety.com/x/ebenezer-box-office"
+        origin = {}
+        self.assertIn("variety.com/x/ebenezer-box-office", m.borrow_link(a, [a], origin))
+        self.assertEqual(origin["link"], "первоисточник, адрес статьи kp")
+
     def test_telegram_link_field_ignored(self):
         a = self.post("Вышел трейлер «Икс».", "rss")
         a["link"] = "https://t.me/+invite"
         self.assertEqual(m.borrow_link(a, [a]), "Вышел трейлер «Икс».")
 
-    def test_permalink_used_when_no_article(self):
-        """Пост канала без внешней ссылки: лучше ссылка на источник, чем никакой."""
+    def test_permalink_not_used_when_no_article(self):
+        """Ссылка на канал-перепечатку в пост не ставится: лучше без ссылки."""
         a = self.post("Студия закрылась без объяснений.", "qw")
         a["permalink"] = "https://t.me/qw/42"
         self.assertEqual(
             m.borrow_link(a, [a]),
-            "Студия закрылась без объяснений (https://t.me/qw/42).",
+            "Студия закрылась без объяснений.",
         )
 
-    def test_article_link_beats_permalink(self):
-        a = self.post("Тизер «Эмили».", "film.ru")
-        a["link"] = "https://www.film.ru/news/emily"
+    def test_primary_article_beats_telegram_permalink(self):
+        a = self.post("Тизер «Эмили».", "deadline")
+        a["link"] = "https://deadline.com/x/emily"
         b = self.post("Тизер «Эмили» вышел.", "qw")
         b["permalink"] = "https://t.me/qw/42"
         text = m.borrow_link(a, [a, b])
-        self.assertIn("film.ru/news/emily", text)
+        self.assertIn("deadline.com/x/emily", text)
         self.assertNotIn("t.me/qw/42", text)
 
     def test_cluster_keeps_source_permalink(self):
@@ -429,18 +439,27 @@ class LinksTest(unittest.TestCase):
         posts[0]["permalink"] = "https://t.me/qw/42"
         posts[1]["permalink"] = "https://t.me/kp/7"
         cluster = m.cluster_stories(posts)[0]
-        # Фото недели берётся из поста представителя — того, чей текст в посте.
-        self.assertEqual(cluster["channel"], "qw")
-        self.assertEqual(cluster["permalink"], "https://t.me/qw/42")
+        # Представитель — пересказ со ссылкой на ролик: по нему берётся и фото.
+        self.assertEqual(cluster["channel"], "kp")
+        self.assertEqual(cluster["permalink"], "https://t.me/kp/7")
+        self.assertIn("youtu.be/abc", cluster["text"])
 
     def test_representative_borrows_link(self):
         posts = [
             self.post("Тизер финального сезона сериала «Эмили в Париже».", "qw", 1.2),
-            self.post("Тизер (https://www.youtube.com/watch?v=abc) финала «Эмили в Париже». "
-                      "Шестой сезон стартует 24 декабря.", "kp", 1.0),
+            self.post("Сериал «Эмили в Париже» завершится шестым сезоном (https://youtu.be/abc).",
+                      "kp", 1.0),
         ]
         cluster = m.cluster_stories(posts)[0]
-        self.assertIn("Тизер (https://www.youtube.com/watch?v=abc) финального", cluster["text"])
+        self.assertEqual(cluster["channel"], "qw")
+        self.assertIn("Тизер (https://youtu.be/abc) финального", cluster["text"])
+
+    def test_duplicate_with_youtube_wins_over_newer_without_link(self):
+        """Иначе 16.11 у «Гарри Поттера» пропадал прямой адрес ролика."""
+        with_link = self.post("Первый отрывок из «Гарри Поттера» (https://youtu.be/lUNa).", "kp")
+        without = self.post("Первый отрывок из «Гарри Поттера» по книгам Роулинг.", "kp")
+        without["views"] = 10_000
+        self.assertGreater(m.post_value(with_link), m.post_value(without))
 
     def test_attach_link_after_title_when_no_trailer_word(self):
         text = m.attach_link("Сериал «Фонари» продлили на второй сезон.", "https://variety.com/x")
@@ -628,7 +647,7 @@ class RewriteQualityTest(unittest.TestCase):
         prompt = m.build_prompt(["новость"])
         self.assertIn("Трейлеры выпускают студии, а не актёры", prompt)
         self.assertIn("главную цифру оставь", prompt)
-        self.assertIn("не больше двух предложений", prompt)
+        self.assertIn("одно предложение", prompt)
         self.assertIn("ОБРАЗЦЫ", prompt)
 
 

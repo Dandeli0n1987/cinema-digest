@@ -135,15 +135,40 @@ class OneNewsPerPersonTest(unittest.TestCase):
         ])
 
 
+class OneBoxOfficeStoryTest(unittest.TestCase):
+    """Issue #7: две новости про сборы в одном посте недопустимы."""
+
+    def test_second_box_office_story_is_skipped(self):
+        clusters = [
+            story("«Скрудж» дебютировал в мировом прокате с 42 млн долларов.", 2.0, "a"),
+            story("Вышел трейлер «Одиссеи» Кристофера Нолана.", 1.8, "b"),
+            story("Два боевика собрали по 5 млн на старте проката.", 1.0, "c"),
+        ]
+        picked = m.select_top_clusters(clusters, 3)
+        texts = [item["text"] for item in picked]
+        self.assertIn("«Скрудж» дебютировал в мировом прокате с 42 млн долларов.", texts)
+        self.assertNotIn("Два боевика собрали по 5 млн на старте проката.", texts)
+        self.assertEqual(len(picked), 2)
+
+    def test_major_failure_is_not_routine_box_office(self):
+        self.assertFalse(
+            m.is_box_office_news("Фильм провалился в прокате, убытки превысят $120 млн.")
+        )
+        self.assertTrue(m.is_box_office_news("«Скрудж» дебютировал в мировом прокате с 42 млн."))
+
+    def test_daily_box_office_theme_is_neutral(self):
+        self.assertEqual(m.BOX_OFFICE_DAILY_THEME, m.NEUTRAL_THEME)
+
+
 class NewsBudgetTest(unittest.TestCase):
     def test_budget_by_theme(self):
         cases = {
-            "Студия отменила сериал «Икс».": ("мажор", 240),
-            "Вышел трейлер «Одиссеи» Кристофера Нолана.": ("трейлер", 175),
-            "Для «Оружейного барона 2» выпустили новый тизер.": ("кастинг/мнение", 120),
-            "«Как ограбить банк» получил 53% на Rotten Tomatoes.": ("реакция", 175),
-            "Актёр хочет ещё один сольный фильм.": ("кастинг/мнение", 120),
-            "Съёмки «Зет» стартовали в Праге.": ("обычная", 150),
+            "Студия отменила сериал «Икс».": ("мажор", 220),
+            "Вышел трейлер «Одиссеи» Кристофера Нолана.": ("трейлер", 160),
+            "Для «Оружейного барона 2» выпустили новый тизер.": ("кастинг/мнение", 110),
+            "«Как ограбить банк» получил 53% на Rotten Tomatoes.": ("реакция", 160),
+            "Актёр хочет ещё один сольный фильм.": ("кастинг/мнение", 110),
+            "Съёмки «Зет» стартовали в Праге.": ("обычная", 140),
         }
         for text, (kind, budget) in cases.items():
             with self.subTest(text=text):
@@ -157,15 +182,16 @@ class NewsBudgetTest(unittest.TestCase):
             "Студия отменила сериал «Игрек».",
             "Студия отменила сериал «Зет».",
         ]
-        plan = m.plan_news_budgets(news, [], [], NOW, limit=600)
+        plan = m.plan_news_budgets(news, [], [], NOW, limit=560)
         self.assertEqual(len(plan.news), 2)
         self.assertLessEqual(sum(plan.budgets), plan.available)
 
     def test_prompt_gets_type_and_budget(self):
-        prompt = m.build_prompt(["a", "b"], ["мажор", "трейлер"], [240, 175])
-        self.assertIn("НОВОСТЬ 1 (мажор, до 240 символов): a", prompt)
-        self.assertIn("НОВОСТЬ 2 (трейлер, до 175 символов): b", prompt)
-        self.assertIn("не больше двух предложений", prompt)
+        prompt = m.build_prompt(["a", "b"], ["мажор", "трейлер"], [220, 160])
+        self.assertIn("НОВОСТЬ 1 (мажор, до 220 символов): a", prompt)
+        self.assertIn("НОВОСТЬ 2 (трейлер, до 160 символов): b", prompt)
+        self.assertIn("одно предложение", prompt)
+        self.assertIn("не больше двух", prompt)
 
 
 class LenientGenerationTest(unittest.TestCase):
@@ -186,6 +212,23 @@ class LenientGenerationTest(unittest.TestCase):
             )
         self.assertIn("Warner Bros. отменила сиквел «Бэтмена»", post)
         self.assertIn("Вышел трейлер «Одиссеи» Кристофера Нолана.", post)
+
+    def test_ordinary_news_allows_only_one_sentence(self):
+        source = "Съёмки «Зет» стартовали в Праге. Они продлятся три месяца."
+        line, problems = compose_mod.check_news_sentence(
+            "Съёмки «Зет» стартовали в Праге. Они продлятся три месяца.",
+            source,
+            max_sentences=1,
+        )
+        self.assertIsNone(line)
+        self.assertTrue(any("предложений 2" in problem for problem in problems), problems)
+
+    def test_fallback_for_ordinary_news_is_one_sentence(self):
+        line = compose_mod.fallback_line(
+            "Съёмки «Зет» стартовали в Праге. Они продлятся три месяца.", 140
+        )
+        self.assertIn("Съёмки «Зет» стартовали в Праге.", line)
+        self.assertNotIn("продлятся", line)
 
     def test_post_over_1024_is_not_rejected(self):
         celebrities = [

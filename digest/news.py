@@ -34,11 +34,13 @@ from .http import (
     tg_url,
 )
 from .ranking import (
+    BOX_OFFICE_DAILY_THEME,
     age_adjusted_views,
     cluster_stories,
     MINOR_THEME,
     TRAILER_THEME,
     cluster_weight,
+    is_box_office_news,
     is_repeat_trailer,
     post_value,
     select_top_clusters,
@@ -665,6 +667,15 @@ def get_top_channel_news(
                 "Слух без подтверждения: тема %.2f → %.2f: %s",
                 base_theme, cluster["theme"], cluster["text"][:80],
             )
+        # Сборы в ежедневном посте — рядовая новость, а не «самое интересное
+        # за день»: тема 1.0 вместо 1.4. Иначе касса с тремя перепечатками
+        # обгоняла трейлеры и крупные события (16.11).
+        if is_box_office_news(cluster["text"]) and cluster["theme"] > BOX_OFFICE_DAILY_THEME:
+            LOG.info(
+                "Сборы в дневном посте: тема %.2f → %.2f: %s",
+                cluster["theme"], BOX_OFFICE_DAILY_THEME, cluster["text"][:80],
+            )
+            cluster["theme"] = BOX_OFFICE_DAILY_THEME
         # Не первый ролик: достаточно, чтобы это сказал хоть один пересказ
         # (12.11: intermedia — «в трейлере», kg-portal — «второй тизер»).
         if cluster["theme"] == TRAILER_THEME and any(
