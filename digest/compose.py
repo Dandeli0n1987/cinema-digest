@@ -83,15 +83,15 @@ class NewsPlan:
 
 def news_kind(text: str) -> str:
     """Тип новости для бюджета длины."""
+    theme = significance_factor(text)
+    if theme <= MINOR_THEME:
+        return "кастинг/мнение"
     if is_trailer_lead(text):
         return "трейлер"
-    theme = significance_factor(text)
     if theme >= MAJOR_THEME:
         return "мажор"
     if theme >= TRAILER_THEME:
         return "реакция"
-    if theme <= MINOR_THEME:
-        return "кастинг/мнение"
     return "обычная"
 
 
