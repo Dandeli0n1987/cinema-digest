@@ -136,5 +136,21 @@ class ShortTitleTest(unittest.TestCase):
         self.assertTrue(m.quote_key("Эмили в Париже"))
 
 
+class VisibleLengthTest(unittest.TestCase):
+    """Пункт 11: Telegram считает видимый текст, а не HTML-сущности."""
+
+    def test_ampersand_entity(self):
+        self.assertEqual(m.visible_length("Fast &amp; Furious"), len("Fast & Furious"))
+        self.assertEqual(m.visible_length("Fast &amp; Furious"), 14)
+
+    def test_quote_and_apostrophe_entities(self):
+        self.assertEqual(m.visible_length("Dune &quot;Part Two&quot;"), len('Dune "Part Two"'))
+        self.assertEqual(m.visible_length("Dune&#x27;s"), len("Dune's"))
+
+    def test_tags_and_emoji_still_counted(self):
+        self.assertEqual(m.visible_length("<b>кино</b>"), 4)
+        self.assertEqual(m.visible_length("🎬"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

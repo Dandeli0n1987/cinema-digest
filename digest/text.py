@@ -413,6 +413,10 @@ def lead_titles(text: str) -> set[str]:
 
 
 def visible_length(text: str) -> int:
-    """Telegram считает UTF-16 code units, поэтому emoji весит 2."""
-    visible = re.sub(r"<[^>]+>", "", text)
+    """Telegram считает UTF-16 code units, поэтому emoji весит 2.
+
+    После снятия тегов раскрываем HTML-сущности: «&amp;» — один видимый
+    символ, а не пять, иначе пост ложно превышает лимит 1024/4096.
+    """
+    visible = html.unescape(re.sub(r"<[^>]+>", "", text))
     return len(visible.encode("utf-16-le")) // 2
