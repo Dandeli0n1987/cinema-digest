@@ -26,7 +26,7 @@ from .ranking import (
     story_franchise,
     theme_lead,
 )
-from .text import canonical_urls, repeat_reason
+from .text import attach_link, canonical_url, canonical_urls, repeat_reason
 
 WEEKLY_NEWS = 5
 WEEKLY_MIN_NEWS = 3
@@ -101,6 +101,24 @@ def extract_news_lines(post_html: str) -> list[str]:
 
 def plain_text(line_html: str) -> str:
     return html.unescape(TAG_RE.sub("", line_html)).strip()
+
+
+def line_with_link(item: dict) -> str:
+    """Пункт недели с ссылкой: если её нет, приписывается источник новости.
+
+    Строка берётся из опубликованного дневного поста, а ссылку в него мог
+    не поставить ни канал, ни модель: 10–11.11 и 14.11 из четырёх пунктов
+    недели три ушли без ссылки вовсе. Обычно источник — пост канала, откуда
+    пришла новость (`permalink`), у записей, восстановленных из канала
+    задним числом, — сам дневной пост (`url`).
+    """
+    line = item.get("line") or ""
+    if LINK_RE.search(line):
+        return line
+    url = item.get("permalink") or item.get("url") or ""
+    if not canonical_url(url):
+        return line
+    return html.escape(attach_link(plain_text(line), url), quote=False)
 
 
 def week_theme(text: str) -> float:
@@ -260,7 +278,7 @@ def build_weekly_post(today: dt.date, items: list[dict]) -> str:
     узнаёт дневной дайджест в канале, недельный пост не должен с ним путаться."""
     since, until = week_range(today)
     lines = [f"📅 Главное за неделю: {span_label(since, until)}", ""]
-    lines.extend(f"• <b>{item['line']}</b>" for item in items)
+    lines.extend(f"• <b>{line_with_link(item)}</b>" for item in items)
     lines += ["", '📰 <a href="https://t.me/vestnikkino">Киновестник</a>']
     return "\n".join(lines)
 

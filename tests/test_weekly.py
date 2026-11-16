@@ -137,6 +137,30 @@ class SelectTest(unittest.TestCase):
         self.assertNotIn("Кинодень", text)
         self.assertNotIn("Новостной дайджест", text)
 
+    def test_link_added_when_line_has_none(self):
+        """16.11: из четырёх пунктов недели три ушли без ссылки вовсе."""
+        items = [
+            {"line": "Фильм «Кошмар на улице Вязов» отменён, в работе остаётся Paramount.",
+             "permalink": "https://t.me/qewbsnews/69585"},
+            {"line": "Джеймса Ганна уволили с должности главы DCU.", "url": "https://t.me/vestnikkino/787"},
+        ]
+        text = weekly.build_weekly_post(SUNDAY, items)
+        self.assertIn("(https://t.me/qewbsnews/69585)", text)
+        self.assertIn("(https://t.me/vestnikkino/787)", text)
+        # название в «ёлочках» остаётся на месте, ссылка идёт после него
+        self.assertIn("«Кошмар на улице Вязов» (https://t.me/qewbsnews/69585) отменён", text)
+
+    def test_existing_link_not_duplicated(self):
+        items = [{"line": 'Вышел <a href="https://youtu.be/x">тизер</a>.',
+                  "permalink": "https://t.me/qw/1"}]
+        text = weekly.build_weekly_post(SUNDAY, items)
+        self.assertEqual(text.count("https://"), 2)  # ссылка пункта и подпись канала
+        self.assertNotIn("t.me/qw/1", text)
+
+    def test_no_link_and_no_source_left_as_is(self):
+        text = weekly.build_weekly_post(SUNDAY, [{"line": "Новость без источника."}])
+        self.assertIn("• <b>Новость без источника.</b>", text)
+
     def test_weak_news_not_used_as_filler(self):
         """12.11: «LEGO-набор по „Интерстеллару“» (вес 1.0) пятым пунктом «для количества»."""
         posts = [bot_post("2026-11-12", [
