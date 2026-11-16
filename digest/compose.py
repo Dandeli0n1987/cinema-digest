@@ -6,6 +6,7 @@ import datetime as dt
 import html
 import re
 import time
+from dataclasses import replace
 
 from .config import (
     Config,
@@ -674,6 +675,14 @@ def _llm_attempt(cfg, caller, prompt, now, selected_news, celebrities, premieres
     return digest, None
 
 
+def _rotate_models(items: tuple[str, ...], offset: int) -> tuple[str, ...]:
+    """Сдвиг списка моделей: перегенерация начинает со следующей модели."""
+    if not items or not offset:
+        return items
+    offset %= len(items)
+    return items[offset:] + items[:offset]
+
+
 def generate_digest_text(cfg: Config, now, celebrities, selected_news, premieres=None):
     """Модель переписывает только новости; остальной пост собирает код."""
     premieres = premieres or []
@@ -707,8 +716,15 @@ def generate_digest_text(cfg: Config, now, celebrities, selected_news, premieres
             + f"\nВерни ТОЛЬКО {len(selected_news)} пронумерованных строк(и), по одному"
             " короткому предложению с точкой в конце. Без пояснений и Markdown."
         )
+        # Первая модель уже дала брак: перегенерация начинается со следующей,
+        # иначе вторая модель не пробуется вовсе.
+        retry_cfg = replace(
+            cfg,
+            models=_rotate_models(cfg.models, 1),
+            yandex_models=_rotate_models(cfg.yandex_models, 1),
+        )
         repaired, again = _llm_attempt(
-            cfg, caller, repair_prompt, now, selected_news, celebrities, premieres
+            retry_cfg, caller, repair_prompt, now, selected_news, celebrities, premieres
         )
         if repaired:
             LOG.info("Повторная генерация через %s прошла проверку", name)

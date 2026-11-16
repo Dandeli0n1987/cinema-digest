@@ -86,5 +86,44 @@ class ProviderParsingTest(unittest.TestCase):
         self.assertIsNone(text)
 
 
+
+class ModelRotationTest(unittest.TestCase):
+    """Пункт 10: после отбраковки ответа пробуется следующая модель."""
+
+    SOURCES = [
+        "Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов."
+        " Подробности (https://variety.com/x).",
+        "Вышел трейлер «Одиссеи» Кристофера Нолана.",
+    ]
+
+    def test_rejected_answer_retries_with_next_model(self):
+        answers = {
+            "a": "1. Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов.",
+            "b": (
+                "1. Warner Bros. отменила сиквел «Бэтмена» за 200 млн долларов."
+                " Пишет Variety.\n"
+                "2. Кристофер Нолан показал трейлер «Одиссеи»."
+            ),
+        }
+        calls = []
+
+        def fake_post(url, **kwargs):
+            model = url.split("/models/")[1].split(":")[0]
+            calls.append(model)
+            return gemini_response(
+                {"candidates": [{"content": {"parts": [{"text": answers[model]}]}}]}
+            )
+
+        cfg = make_cfg(models=("a", "b"))
+        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.time, "sleep"):
+            post = m.generate_digest_text(cfg, NOW, [], self.SOURCES, [])
+
+        self.assertEqual(calls, ["a", "b"])
+        self.assertIn("Кристофер Нолан показал трейлер «Одиссеи»", post)
+        self.assertNotIn("Вышел трейлер «Одиссеи» Кристофера Нолана.", post)
+
+
+
 if __name__ == "__main__":
     unittest.main()
