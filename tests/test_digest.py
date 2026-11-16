@@ -431,6 +431,52 @@ class LinksTest(unittest.TestCase):
         line = m.ensure_news_link("Фильм «Как ограбить банк» получил низкие оценки.", source)
         self.assertIn('<a href="https://rt.com/m/x">«Как ограбить банк»</a>', line)
 
+    def test_pixar_trailer_link_restored(self):
+        """14.11: пост про Pixar ушёл в канал без ссылки на kg-portal."""
+        source = (
+            "Итальянского котика постоянно убивают в трейлере "
+            "(https://kg-portal.ru/comments/135766-devjat-zhiznej-kota-nerona-trejler/) "
+            'мультфильма "Девять жизней кота Нерона". В ролике итальянского котика убивают.'
+        )
+        line = m.ensure_news_link(
+            "Студия Pixar представила дебютный трейлер мультфильма «Девять жизней кота Нерона». "
+            "Сюжет анимационной ленты частично раскрыт в ее названии.",
+            source,
+        )
+        self.assertIn(
+            '<a href="https://kg-portal.ru/comments/135766-devjat-zhiznej-kota-nerona-trejler/">'
+            "трейлер</a>",
+            line,
+        )
+
+    def test_bare_url_in_source_is_used(self):
+        source = "Вышел трейлер «Одиссеи» Кристофера Нолана. https://variety.com/x"
+        line = m.ensure_news_link("Вышел трейлер «Одиссеи».", source)
+        self.assertIn('<a href="https://variety.com/x">трейлер</a>', line)
+
+    def test_link_appended_when_no_anchor(self):
+        line = m.ensure_news_link("Съёмки начнутся в январе.", "Подробности: https://variety.com/y")
+        self.assertIn('<a href="https://variety.com/y">источник</a>', line)
+
+    def test_link_matching_sentence_wins(self):
+        source = (
+            "Кассовые отчёты (https://a.example/x) за выходные. "
+            "Трейлер (https://b.example/y) посмотрели 5 млн раз."
+        )
+        line = m.ensure_news_link("Вышел трейлер фильма.", source)
+        self.assertIn('<a href="https://b.example/y">трейлер</a>', line)
+
+    def test_lost_link_is_reported(self):
+        self.assertEqual(
+            m.news_link_gaps(["Строка без ссылки."], ["Текст (https://a.example/x)."]), [1]
+        )
+        self.assertEqual(
+            m.news_link_gaps(
+                ['Текст <a href="https://a.example/x">x</a>.'], ["Текст (https://a.example/x)."]
+            ),
+            [],
+        )
+
 
 class AlreadyPostedTest(unittest.TestCase):
     """Защита от дубля: state.json, а если он потерялся — сам канал."""
@@ -572,7 +618,6 @@ class GenerationTest(unittest.TestCase):
             "оборван": "1. Warner Bros. отменила сиквел «Бэтмена».\n2. Вышел трейлер «Одиссеи» Кристоф",
             "мало строк": "1. Warner Bros. отменила сиквел «Бэтмена».",
             "чужое число": "1. Warner Bros. отменила сиквел «Бэтмена» за 300 млн долларов.\n2. Вышел трейлер «Одиссеи».",
-            "чужая ссылка": '1. Warner Bros. <a href="https://evil.example">отменила</a> сиквел.\n2. Вышел трейлер «Одиссеи».',
             "два предложения": "1. Warner Bros. отменила сиквел. Причины неизвестны.\n2. Вышел трейлер «Одиссеи».",
         }
         for name, answer in cases.items():
@@ -580,6 +625,18 @@ class GenerationTest(unittest.TestCase):
                 lines, reasons = m.parse_llm_news(answer, self.SOURCES)
                 self.assertIsNone(lines)
                 self.assertTrue(reasons)
+
+    def test_foreign_link_replaced_not_rejected(self):
+        """Один чужой адрес не должен выбрасывать весь ответ: ссылку берём из источника."""
+        answer = (
+            '1. Warner Bros. <a href="https://evil.example">отменила</a> сиквел «Бэтмена»'
+            " за 200 млн долларов.\n"
+            "2. Вышел трейлер «Одиссеи» Кристофера Нолана."
+        )
+        lines, reasons = m.parse_llm_news(answer, self.SOURCES)
+        self.assertEqual(reasons, [])
+        self.assertNotIn("evil.example", lines[0])
+        self.assertIn('<a href="https://variety.com/x">', lines[0])
 
     def test_html_is_escaped(self):
         lines, reasons = m.parse_llm_news(

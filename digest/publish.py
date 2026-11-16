@@ -80,5 +80,5 @@ def send_to_telegram(cfg: Config, text: str, collage) -> int | None:
         raise RuntimeError(
             f"Telegram отклонил пост: HTTP {response.status_code} {response.text[:200]}"
         )
-    LOG.info("Дайджест опубликован без разметки")
+    LOG.warning("Дайджест опубликован без разметки: все ссылки потеряны")
     return _message_id(response)

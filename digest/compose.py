@@ -63,6 +63,57 @@ INLINE_LINK_RE = re.compile(
     r"(«[^»]+»|[A-Z][A-Za-z0-9&.-]*\s+[A-Z][A-Za-z0-9&.-]*|[^\s()]+)\s*\((https?://[^\s)]+)\)"
 )
 ANCHOR_WORD_RE = re.compile(r"[\wЁё-]+|«[^»]+»")
+MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+PROPER_NOUN_RE = re.compile(r"[A-Z][A-Za-z0-9&.-]{2,}")
+HTML_LINK_RE = re.compile(r"<a\s+href=", re.IGNORECASE)
+
+
+def source_news_links(source: str) -> list[tuple[str, str]]:
+    """Все ссылки источника: «слово (адрес)», Markdown-ссылки и голые адреса.
+
+    Раньше учитывалась только форма «слово (https://...)». Если источник
+    ставит адрес отдельно («Подробности: https://...»), ссылка молча
+    выбрасывалась, и пост уходил без неё.
+    """
+    links: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(label: str, url: str) -> None:
+        url = url.strip().rstrip('.,;:!?»"\'')
+        key = canonical_url(url)
+        if not key or key in seen:
+            return
+        seen.add(key)
+        links.append((label.strip(), url))
+
+    for label, url in INLINE_LINK_RE.findall(source):
+        add(label, url)
+    for label, url in MARKDOWN_LINK_RE.findall(source):
+        add(label, url)
+    for url in URL_RE.findall(source):
+        add("", url)
+    return links
+
+
+def _anchor_for_label(label: str, tokens: list[re.Match]) -> tuple[int, int] | None:
+    """Где в строке стоит подпись ссылки из источника (с учётом словоформ)."""
+    if not label:
+        return None
+    if label.startswith("«"):
+        key = quote_key(label)
+        for token in tokens:
+            word = token.group(0)
+            if word.startswith("«") and key and quote_key(word) == key:
+                return token.span()
+        return None
+    key = stem_token(label.lower())
+    if len(key) < 3:
+        return None
+    for token in tokens:
+        word = token.group(0)
+        if not word.startswith("«") and stem_token(word.lower()) == key:
+            return token.span()
+    return None
 
 
 def ensure_news_link(sentence: str, source: str) -> str:
@@ -71,37 +122,67 @@ def ensure_news_link(sentence: str, source: str) -> str:
     Модель иногда выбрасывает ссылку, а запасной вариант берёт только первое
     предложение. Тогда привязываем ссылку источника к слову строки: к той же
     подписи, что в источнике («тизер», «Rotten Tomatoes»), иначе к слову
-    «тизер/трейлер», иначе к первому названию в «ёлочках».
+    «тизер/трейлер», иначе к названию в «ёлочках», иначе к первому имени
+    собственному. Совсем без зацепки — приписываем «(источник)», но ссылку
+    всё равно не теряем.
     """
-    if "<a " in sentence:
+    if HTML_LINK_RE.search(sentence):
         return sentence
-    found = [(label, url) for label, url in INLINE_LINK_RE.findall(source) if canonical_url(url)]
-    if not found:
+    links = source_news_links(source)
+    if not links:
         return sentence
-    label, url = found[0]
-    label_key = quote_key(label) if label.startswith("«") else stem_token(label.lower())
-
-    def same_as_label(token: str) -> bool:
-        if token.startswith("«"):
-            return bool(label_key) and quote_key(token) == label_key
-        return len(label_key) >= 3 and stem_token(token.lower()) == label_key
 
     tokens = list(ANCHOR_WORD_RE.finditer(sentence))
-    phrase = None
-    if " " in label and not label.startswith("«"):
-        phrase = re.search(re.escape(html.escape(label)), sentence, re.IGNORECASE)
-    match = (
-        phrase
-        or next((t for t in tokens if same_as_label(t.group(0))), None)
-        or next((t for t in tokens if TRAILER_WORD_RE.fullmatch(t.group(0))), None)
-        or next((t for t in tokens if t.group(0).startswith("«")), None)
-    )
-    if not match:
-        LOG.info("Ссылку источника не к чему привязать: %s", sentence[:80])
-        return sentence
-    start, end = match.span()
+    span = None
+    url = links[0][1]
+    for label, candidate in links:
+        found = _anchor_for_label(label, tokens)
+        if found is None and " " in label and not label.startswith("«"):
+            phrase = re.search(re.escape(html.escape(label)), sentence, re.IGNORECASE)
+            found = phrase.span() if phrase else None
+        if found:
+            span, url = found, candidate
+            break
+    if span is None:
+        trailer = next((t for t in tokens if TRAILER_WORD_RE.fullmatch(t.group(0))), None)
+        span = trailer.span() if trailer else None
+    if span is None:
+        title = next((t for t in tokens if t.group(0).startswith("«")), None)
+        span = title.span() if title else None
+    if span is None:
+        noun = next((m for m in PROPER_NOUN_RE.finditer(sentence) if m.start() > 0), None)
+        span = noun.span() if noun else None
+
     href = html.escape(html.unescape(url), quote=True)
+    if span is None:
+        body = sentence.rstrip()
+        if body.endswith("."):
+            body = body[:-1]
+        LOG.warning("Ссылка новости привязана к слову «источник»: %s", sentence[:80])
+        return f'{body} (<a href="{href}">источник</a>).'
+    start, end = span
     return f'{sentence[:start]}<a href="{href}">{sentence[start:end]}</a>{sentence[end:]}'
+
+
+def news_link_gaps(lines, sources) -> list[int]:
+    """Номера новостей, у которых ссылка источника не попала в строку поста."""
+    gaps: list[int] = []
+    for number, (line, source) in enumerate(zip(lines, sources), 1):
+        if not source_news_links(source):
+            continue
+        if HTML_LINK_RE.search(line):
+            continue
+        gaps.append(number)
+    return gaps
+
+
+def report_link_gaps(lines, sources) -> list[int]:
+    """Пишет в лог (и в сводку здоровья) новости, которые ушли без ссылки."""
+    gaps = news_link_gaps(lines, sources)
+    for number in gaps:
+        line = re.sub(r"<[^>]+>", "", lines[number - 1])
+        LOG.warning("Ссылка новости потерялась в посте (новость %s): %s", number, line[:80])
+    return gaps
 
 
 def fallback_news_sentence(text: str) -> str:
@@ -168,12 +249,9 @@ def build_digest(now: dt.datetime, news_lines, celebrities, premieres=None) -> s
 
 def build_fallback_digest(now: dt.datetime, celebrities, selected_news, premieres=None) -> str:
     """Пост без модели: из каждой новости берётся первое предложение."""
-    return build_digest(
-        now,
-        [ensure_news_link(fallback_news_sentence(news), news) for news in selected_news],
-        celebrities,
-        premieres,
-    )
+    lines = [ensure_news_link(fallback_news_sentence(news), news) for news in selected_news]
+    report_link_gaps(lines, selected_news)
+    return build_digest(now, lines, celebrities, premieres)
 
 
 def build_prompt(selected_news) -> str:
@@ -273,12 +351,16 @@ def check_news_sentence(raw: str, source: str) -> tuple[str | None, list[str]]:
     allowed = {canonical_url(url) for url in URL_RE.findall(source)}
     allowed.discard("")
     links: list[str] = []
+    dropped: list[str] = []
 
     def stash(match: re.Match) -> str:
         url = html.unescape(match.group(1)).strip()
         label = re.sub(r"<[^>]+>", "", match.group(2)).strip()
         if canonical_url(url) not in allowed:
-            problems.append(f"ссылка не из источника: {url[:60]}")
+            # Ссылка не из источника: вырезаем её, но ответ не отбраковываем.
+            # Иначе один неверный адрес выбрасывал весь пересказ, шла
+            # перегенерация, и часть дней пост оставался без ссылки вовсе.
+            dropped.append(url)
             return label
         links.append(
             f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
@@ -287,6 +369,8 @@ def check_news_sentence(raw: str, source: str) -> tuple[str | None, list[str]]:
 
     text = LLM_LINK_RE.sub(stash, text)
     text = re.sub(r"<[^>]+>", "", text)
+    if dropped:
+        LOG.info("Ссылка не из источника вырезана: %s", dropped[0][:80])
 
     if not text.strip():
         problems.append("пустая строка")
@@ -531,6 +615,7 @@ def _llm_attempt(cfg, caller, prompt, now, selected_news, celebrities, premieres
         return None, reasons
     for index, (line, source) in enumerate(zip(lines, selected_news), 1):
         LOG.info("Пересказ %s: %s ← %s", index, re.sub(r"<[^>]+>", "", line)[:120], source[:80])
+    report_link_gaps(lines, selected_news)
     digest = build_digest(now, lines, celebrities, premieres)
     length = visible_length(digest)
     if length > 1024:
