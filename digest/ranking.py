@@ -167,7 +167,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
         # по названию. Представитель мог прийти из RSS, поэтому берём первый
         # пермалинк, который вообще есть в кластере.
         cluster["permalink"] = best.get("permalink") or next(
-            (post.get("permalink") or "" for post in cluster["posts"]), ""
+            (post["permalink"] for post in cluster["posts"] if post.get("permalink")), ""
         )
         cluster["channel"] = best["channel"]
         cluster["age_hours"] = best["age_hours"]

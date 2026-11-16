@@ -24,3 +24,28 @@ class DenialTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(m.significance_factor(text), m.MAJOR_THEME)
+
+def make_post(text, channel, relative=1.0, views=1000, age_hours=5.0):
+    return {
+        "text": text,
+        "channel": channel,
+        "relative": relative,
+        "adjusted": relative,
+        "views": views,
+        "age_hours": age_hours,
+    }
+
+
+class ClusterPermalinkTest(unittest.TestCase):
+    """Пункт 3: пермалинк кластера — первый непустой, а не первого поста."""
+
+    def test_first_nonempty_permalink_wins(self):
+        text = "Студия закрыла проект «Икс» без объяснений."
+        seed = make_post(text, "rss")
+        source = make_post(text, "qw")
+        source["permalink"] = "https://t.me/qw/42"
+        clusters = m.cluster_stories([seed, source])
+        self.assertEqual(len(clusters), 1)
+        # Одинаковые ключи — представителем остаётся первый пост без ссылки.
+        self.assertEqual(clusters[0]["channel"], "rss")
+        self.assertEqual(clusters[0]["permalink"], "https://t.me/qw/42")
