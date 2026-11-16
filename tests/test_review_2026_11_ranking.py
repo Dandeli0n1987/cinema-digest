@@ -49,3 +49,16 @@ class ClusterPermalinkTest(unittest.TestCase):
         # Одинаковые ключи — представителем остаётся первый пост без ссылки.
         self.assertEqual(clusters[0]["channel"], "rss")
         self.assertEqual(clusters[0]["permalink"], "https://t.me/qw/42")
+
+class ClusterAllPostsTest(unittest.TestCase):
+    """Пункт 12: кластер склеивает пересказ, похожий на любого его члена."""
+
+    def test_retelling_of_second_member_joins_cluster(self):
+        posts = [
+            make_post("Джеймс Ганн уволен из DC Studios.", "a"),
+            make_post("Джеймс Ганн покинул DC Studios после скандала.", "b"),
+            make_post("После скандала Ганн покинул DC Studios.", "c"),
+        ]
+        clusters = m.cluster_stories(posts)
+        self.assertEqual(len(clusters), 1)
+        self.assertEqual(clusters[0]["score"], 3)

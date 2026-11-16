@@ -112,7 +112,10 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
         for cluster in clusters:
             same_story = (
                 bool(urls & cluster["urls"])
-                or duplicate_reason(post["text"], [cluster["text"]]) is not None
+                or duplicate_reason(
+                    post["text"], [member["text"] for member in cluster["posts"]]
+                )
+                is not None
                 or len(entities & cluster["entities"]) >= 2
                 or same_title_trailer(post["text"], cluster["text"])
             )
