@@ -188,24 +188,39 @@ def report_link_gaps(lines, sources) -> list[int]:
 
 
 def fallback_news_sentence(text: str) -> str:
-    """Первые одно-два предложения новости в HTML: ссылка остаётся кликабельной."""
+    """Первые одно-два предложения новости в HTML: ссылка остаётся кликабельной.
+
+    Ссылки нормализуются так же, как в ответе модели: «слово (url)»,
+    Markdown [слово](url) и голый адрес превращаются в тег <a>.
+    """
     text = text.strip()
     links: list[str] = []
 
-    def stash(match: re.Match) -> str:
-        label = html.escape(match.group(1))
-        url = html.escape(match.group(2), quote=True)
-        links.append(f'<a href="{url}">{label}</a>')
+    def add_link(url: str, label: str) -> str:
+        links.append(
+            f'<a href="{html.escape(url, quote=True)}">{html.escape(label)}</a>'
+        )
         return f"\x00{len(links) - 1}\x00"
 
+    def stash(match: re.Match) -> str:
+        return add_link(match.group(2), match.group(1))
+
+    def stash_markdown(match: re.Match) -> str:
+        return add_link(match.group(2), match.group(1))
+
+    def stash_bare(match: re.Match) -> str:
+        raw = match.group(0)
+        url = raw.rstrip(".,;:!?»\"'")
+        return add_link(url, url) + raw[len(url):]
+
+    text = MARKDOWN_LINK_RE.sub(stash_markdown, text)
     text = INLINE_LINK_RE.sub(stash, text)
+    text = URL_RE.sub(stash_bare, text)
     ends = list(sentence_ends(text))
-    if len(ends) > 2:
-        end = ends[1]
-    elif ends:
-        end = ends[-1]
-    else:
-        end = None
+    # Меньше двух найденных концов — второе предложение не дописано
+    # (например, обрывок после ссылки), берём текст целиком, чтобы не
+    # потерять ссылку.
+    end = ends[1] if len(ends) >= 2 else None
     first = text[:end].strip() if end else text
     first = html.escape(first)
     for index, link in enumerate(links):

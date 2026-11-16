@@ -5,6 +5,7 @@
 Сеть и ключи не нужны.
 """
 
+import datetime as dt
 import sys
 import unittest
 from pathlib import Path
@@ -55,6 +56,37 @@ class ForeignBareAndMarkdownLinkTest(unittest.TestCase):
         )
         self.assertEqual(problems, [])
         self.assertIn('<a href="https://variety.com/x">тут</a>', line)
+        self.assertNotIn("](", line)
+
+
+class FallbackLinkTest(unittest.TestCase):
+    """M3: фолбэк нормализует голые и Markdown-ссылки и не плодит вторую."""
+
+    NOW = dt.datetime(2026, 11, 11, 10, 0)
+
+    def test_bare_url_becomes_single_anchor(self):
+        line = m.fallback_news_sentence(
+            "Вышел трейлер. Подробности https://example.com/x"
+        )
+        self.assertEqual(line.count("<a href="), 1)
+        self.assertIn(
+            '<a href="https://example.com/x">https://example.com/x</a>', line
+        )
+
+    def test_build_fallback_digest_keeps_one_link(self):
+        news = "Вышел трейлер. Подробности https://example.com/x"
+        post = m.build_fallback_digest(self.NOW, [], [news])
+        line = next(row for row in post.splitlines() if "трейлер" in row)
+        self.assertEqual(line.count("<a href="), 1)
+        self.assertIn(
+            '<a href="https://example.com/x">https://example.com/x</a>', line
+        )
+
+    def test_markdown_link_becomes_anchor(self):
+        line = m.fallback_news_sentence(
+            "Вышел трейлер. Подробности [тут](https://a.example/x)."
+        )
+        self.assertIn('<a href="https://a.example/x">тут</a>', line)
         self.assertNotIn("](", line)
 
 
