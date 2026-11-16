@@ -166,5 +166,44 @@ class YandexStatusTest(unittest.TestCase):
 
 
 
+
+class GeminiNetworkRetryTest(unittest.TestCase):
+    """М6: кратковременная сетевая ошибка повторяет модель, таймаут — нет."""
+
+    def run_models(self, responses):
+        calls = []
+
+        def fake_post(url, **kwargs):
+            calls.append(url.split("/models/")[1].split(":")[0])
+            result = responses[len(calls) - 1]
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        cfg = make_cfg(models=("a", "b"))
+        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.time, "sleep"):
+            text = compose_mod.call_gemini(cfg, "prompt")
+        return text, calls
+
+    def test_network_error_retries_same_model(self):
+        text, calls = self.run_models([
+            RuntimeError("Сетевая ошибка: Connection reset"),
+            RuntimeError("Сетевая ошибка: Connection reset"),
+            gemini_response({"candidates": [{"content": {"parts": [{"text": "1. Да."}]}}]}),
+        ])
+        self.assertEqual(text, "1. Да.")
+        self.assertEqual(calls, ["a", "a", "b"])
+
+    def test_timeout_does_not_retry(self):
+        text, calls = self.run_models([
+            RuntimeError("Сетевая ошибка: ReadTimeout"),
+            gemini_response({"candidates": [{"content": {"parts": [{"text": "1. Да."}]}}]}),
+        ])
+        self.assertEqual(text, "1. Да.")
+        self.assertEqual(calls, ["a", "b"])
+
+
+
 if __name__ == "__main__":
     unittest.main()

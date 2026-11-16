@@ -500,9 +500,16 @@ def call_gemini(cfg: Config, prompt: str) -> str | None:
                     timeout=25,
                 )
             except Exception as exc:  # noqa: BLE001
-                LOG.warning("Gemini %s: %s", model, describe_error(exc))
+                error = describe_error(exc)
+                LOG.warning("Gemini %s: %s", model, error)
                 # Таймаут повторять бессмысленно: модель медленная, ждать ещё 25 с
-                # хуже, чем сразу спросить следующую.
+                # хуже, чем сразу спросить следующую. Кратковременную сетевую
+                # ошибку (сброс соединения) — повторяем ту же модель.
+                if "timeout" in error.lower() or "timeout" in type(exc).__name__.lower():
+                    break
+                if attempt == 0:
+                    time.sleep(2 ** attempt)
+                    continue
                 break
 
             if response.status_code == 200:
