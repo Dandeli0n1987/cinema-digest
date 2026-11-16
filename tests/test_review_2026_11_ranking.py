@@ -61,7 +61,9 @@ class ClusterAllPostsTest(unittest.TestCase):
         ]
         clusters = m.cluster_stories(posts)
         self.assertEqual(len(clusters), 1)
-        self.assertEqual(clusters[0]["score"], 3)
+        # Три канала подтверждают историю: 1.0 + 0.25 × 2 = 1.5,
+        # а не сумма трёх (перепечатка не утраивает вес).
+        self.assertEqual(clusters[0]["score"], 1.5)
 
 class ThemeRegexTest(unittest.TestCase):
     """Пункт 13: мажорные слова в точных формах, имена режиссёров — с границами."""

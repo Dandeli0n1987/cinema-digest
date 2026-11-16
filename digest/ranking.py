@@ -18,8 +18,19 @@ from .text import (
     lead_sentence,
     lead_titles,
     story_entities,
+    story_entities_ordered,
     story_link,
 )
+
+
+# Подтверждение источниками: сильнейший пересказ задаёт рейтинг, остальные
+# добавляют по четверти, но не больше +1.0. Раньше рейтинг был суммой всех
+# источников, и пять перепечаток одного слуха давали 5× — больше, чем
+# одиночное увольнение (13.11: «Доктора Думу» перепечатали пять каналов).
+CONFIRMATION_BONUS = 0.25
+
+
+CONFIRMATION_BONUS_CAP = 1.0
 
 
 def age_adjusted_views(views: int, age_hours: float) -> float:
@@ -97,13 +108,60 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
     return attach_link(text, url)
 
 
+def story_origin(post: dict) -> str:
+    """Что считать «одним голосом» при подтверждении.
+
+    Ссылка на тот же материал из двух каналов — один голос, а не два:
+    общая статья важнее числа перепечаток. Если ссылки нет, голос — канал.
+    """
+    link = post.get("link") or ""
+    key = canonical_url(link)
+    if key:
+        return key
+    urls = canonical_urls(post.get("text", ""))
+    if urls:
+        return sorted(urls)[0]
+    return post.get("channel", "")
+
+
+def confirmation_score(posts: list[dict]) -> float:
+    """Рейтинг истории: сильнейший голос + четверть от остальных.
+
+    Сначала берём лучший пост каждого канала (канал не подтверждает сам
+    себя второй публикацией), затем склеиваем голоса с общей ссылкой:
+    одна и та же статья из двух каналов — один голос. Лучший голос задаёт
+    рейтинг, остальные добавляют по четверти, но не больше +1.0.
+    """
+    best_by_channel: dict[str, dict] = {}
+    for post in posts:
+        channel = post.get("channel", "")
+        relative = float(post.get("relative", 0.0))
+        if channel not in best_by_channel or relative > float(
+            best_by_channel[channel].get("relative", 0.0)
+        ):
+            best_by_channel[channel] = post
+    voices: dict[str, float] = {}
+    for post in best_by_channel.values():
+        origin = story_origin(post)
+        relative = float(post.get("relative", 0.0))
+        if relative > voices.get(origin, 0.0):
+            voices[origin] = relative
+    if not voices:
+        return 0.0
+    values = sorted(voices.values(), reverse=True)
+    bonus = sum(values[1:]) * CONFIRMATION_BONUS
+    return values[0] + min(bonus, CONFIRMATION_BONUS_CAP)
+
+
 def cluster_stories(posts: list[dict]) -> list[dict]:
     """Склеивает пересказы одной новости в кластеры.
 
     Посты должны быть отсортированы по рейтингу: от этого зависит порядок
-    кластеров. Рейтинг кластера — сумма рейтингов разных источников, поэтому
-    новость, которую подхватили несколько каналов, поднимается выше. Внутри
-    кластера представителем становится самый «центральный» пересказ.
+    кластеров. Рейтинг кластера — подтверждение с убывающей отдачей:
+    сильнейший источник плюс четверть от остальных, но не больше +1.0.
+    Так новость, которую подхватили несколько каналов, поднимается выше,
+    но перепечатка не удваивает и не утраивает вес. Внутри кластера
+    представителем становится самый «центральный» пересказ.
     """
     clusters: list[dict] = []
     for post in posts:
@@ -123,8 +181,9 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                 continue
             # Один и тот же канал мог написать о сюжете дважды — это не повод
             # удваивать рейтинг, иначе поздравление с юбилеем обгонит новость.
+            # Рейтинг кластера считается после склейки, по сильнейшему посту
+            # каждого канала (см. confirmation_score).
             if post["channel"] not in cluster["sources"]:
-                cluster["score"] += post["relative"]
                 cluster["sources"].append(post["channel"])
             cluster["urls"] |= urls
             cluster["entities"] |= entities
@@ -139,7 +198,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                     "urls": urls,
                     "entities": entities,
                     "posts": [post],
-                    "score": post["relative"],
+                    "score": 0.0,
                     "age_hours": post["age_hours"],
                 }
             )
@@ -174,6 +233,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
         )
         cluster["channel"] = best["channel"]
         cluster["age_hours"] = best["age_hours"]
+        cluster["score"] = confirmation_score(cluster["posts"])
     return clusters
 
 
@@ -271,7 +331,9 @@ OPINION_RE = re.compile(
     r"\bвступил\w* за|\bзаступил\w*|\bподдержал\w*|\bпрокомментировал\w*|"
     r"\bраскритиковал\w*|\bвысказал\w*|\bпохвалил\w*|\bответил\w* (?:на|критик|хейтер)|"
     r"\bобвинил\b|\bобвинила\b|\bсчитает\b|\bуверен\w*|\bполагает\b|\bдумает\b|"
-    r"\bнадеется\b|\bхочет\b|\bмечтает\b|\bпросит\b|\bпризнал(?:ся|ась)\b|\bрассказал\w*|\bпорассуждал\w*|"
+    r"\bнадеется\b|\bхочет\b|\bмечтает\b|\bпросит\b|\b(?:по)?просил\w*|"
+    r"\bпризнал(?:ся|ась)\b|\bрассказал\w*|\bпорассуждал\w*|"
+    r"\bзаявил\b|"
     r"\bпо (?:его|её|ее|их) (?:словам|мнению)",
     re.IGNORECASE,
 )
@@ -358,6 +420,31 @@ DENIAL_RE = re.compile(
 
 
 STILL_RE = re.compile(r"\b(?:кадр|постер|фото)\w*", re.IGNORECASE)
+
+
+# Слух без второго источника — не событие, но и не мусор: понижаем тему,
+# а не выбрасываем. «Ганн опроверг слухи» — это факт-опровержение, его
+# DENIAL_RE исключает из слухов.
+RUMOR_RE = re.compile(
+    r"\bпо слухам\b|\bслух(?:и|ов|ам|ах|ом|а)?\b|\bякобы\b|"
+    r"\bинсайдер\w*\b|\bговорят\b|\bне подтвержд\w*",
+    re.IGNORECASE,
+)
+
+
+RUMOR_THEME = 0.7
+
+
+# «Слух подтвердился» — уже факт, а не слух. Но «не подтвердился» — наоборот.
+CONFIRMED_RE = re.compile(r"(?<!не )\bподтверд\w*", re.IGNORECASE)
+
+
+def is_rumor(text: str) -> bool:
+    """Новость ссылается на слух, а не сообщает о случившемся."""
+    lead = theme_lead(text)
+    if DENIAL_RE.search(lead) or CONFIRMED_RE.search(lead):
+        return False
+    return bool(RUMOR_RE.search(lead))
 
 
 # Тема как множитель рейтинга: мажор выше трейлера, трейлер выше
@@ -456,6 +543,27 @@ def significance_factor(text: str) -> float:
     return NEUTRAL_THEME
 
 
+def theme_for_cluster(text: str, sources, posts=None) -> float:
+    """Тема истории с поправкой на слух без подтверждения.
+
+    Слух остаётся в подборке, но до второго независимого источника весит
+    меньше: «по слухам, Ганна уволили» — не то же самое, что увольнение.
+    Независимость считается по ссылкам: две перепечатки одной статьи —
+    один источник. Опровержение слуха — факт, его significance_factor и так
+    делает нейтральным, повторно не понижаем.
+    """
+    theme = significance_factor(text)
+    if not is_rumor(text):
+        return theme
+    if posts is not None:
+        independent = len({story_origin(post) for post in posts})
+    else:
+        independent = len(sources)
+    if independent < 2:
+        return round(theme * RUMOR_THEME, 3)
+    return theme
+
+
 def post_value(post: dict) -> tuple[int, int, int]:
     """Чем полезнее пост при выборе между дублями.
 
@@ -481,12 +589,38 @@ def story_franchise(text: str) -> str | None:
     return None
 
 
+# Студии, издания и служебные слова, которые не делают новость «про человека».
+ORG_WORDS = frozenset(
+    """
+    студия студии студией компания компании pictures studios studio films film
+    entertainment warner bros discovery disney netflix sony paramount universal
+    amazon apple lionsgate marvel dc hbo a24 kinopoisk кинопоиск intermedia
+    variety deadline hollywood reporter wrap box office rotten tomatoes
+    festival фестиваль каннский венецианский оскар премия
+    """.split()
+)
+
+
+def story_subject(text: str) -> str | None:
+    """Главный человек истории: первое имя в первом предложении.
+
+    Нужен, чтобы одна подборка не состояла из двух новостей про одного
+    человека (Ганн уволен / Ганн ответил). Студии, издания и франшизы
+    отбрасываем — для них уже есть story_franchise и склейка кластеров.
+    """
+    for entity in story_entities_ordered(theme_lead(text)):
+        if any(word in ORG_WORDS for word in entity.split()):
+            continue
+        return entity
+    return None
+
+
 def cluster_weight(cluster: dict) -> float:
     """Вес кластера: рейтинг × значимость темы.
 
-    Рейтинг кластера — уже сумма рейтингов разных источников, поэтому
-    отдельный множитель «за подтверждение» больше не нужен: раньше история
-    из двух каналов получала бонус дважды.
+    Рейтинг кластера — подтверждение с убывающей отдачей (сильнейший
+    источник + четверть от остальных), поэтому отдельный множитель «за
+    подтверждение» не нужен: он считал бы источники дважды.
     """
     theme = cluster.get("theme")
     if theme is None:
@@ -510,6 +644,7 @@ def select_top_clusters(
     selected: list[dict] = []
     per_channel: dict[str, int] = {}
     used_franchises: set[str] = set()
+    used_subjects: set[str] = set()
     below: dict[int, dict] = {}
 
     def good_enough(cluster: dict) -> bool:
@@ -531,6 +666,12 @@ def select_top_clusters(
         key = story_franchise(cluster["text"])
         if key and key in used_franchises:
             return False
+        subject = story_subject(cluster["text"])
+        if subject and subject in used_subjects:
+            LOG.info(
+                "Пропуск второй новости про «%s»: %s", subject, cluster["text"][:90]
+            )
+            return False
         if not good_enough(cluster):
             below.setdefault(id(cluster), cluster)
             return False
@@ -539,6 +680,8 @@ def select_top_clusters(
             per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
         if key:
             used_franchises.add(key)
+        if subject:
+            used_subjects.add(subject)
         return True
 
     for cluster in clusters:

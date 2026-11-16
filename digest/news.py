@@ -43,6 +43,7 @@ from .ranking import (
     post_value,
     select_top_clusters,
     significance_factor,
+    theme_for_cluster,
 )
 from .text import (
     duplicate_reason,
@@ -653,10 +654,17 @@ def get_top_channel_news(
             continue
         filtered.append(post)
 
-    # Одна история из нескольких источников — один пункт с суммарным рейтингом.
+    # Одна история из нескольких источников — один пункт; рейтинг истории
+    # растёт от подтверждения, но с убывающей отдачей.
     clusters = cluster_stories(filtered)
     for cluster in clusters:
-        cluster["theme"] = significance_factor(cluster["text"])
+        base_theme = significance_factor(cluster["text"])
+        cluster["theme"] = theme_for_cluster(cluster["text"], cluster["sources"], cluster["posts"])
+        if cluster["theme"] != base_theme:
+            LOG.info(
+                "Слух без подтверждения: тема %.2f → %.2f: %s",
+                base_theme, cluster["theme"], cluster["text"][:80],
+            )
         # Не первый ролик: достаточно, чтобы это сказал хоть один пересказ
         # (12.11: intermedia — «в трейлере», kg-portal — «второй тизер»).
         if cluster["theme"] == TRAILER_THEME and any(

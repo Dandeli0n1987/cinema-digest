@@ -357,15 +357,22 @@ ENTITY_STOP_PREFIXES = frozenset(
 )
 
 
-def story_entities(text: str) -> set[str]:
-    """Возвращает имена, названия и студии в тексте — без падежных окончаний."""
-    entities: set[str] = set()
+def story_entities_ordered(text: str) -> list[str]:
+    """Имена, названия и студии в порядке появления — без падежных окончаний."""
+    entities: list[str] = []
     for match in ENTITY_RE.finditer(URL_RE.sub(" ", text)):
         words = match.group(1).split()
         if words[0].lower() in ENTITY_STOP_PREFIXES:
             continue
-        entities.add(" ".join(stem_token(word.lower()) for word in words))
+        entity = " ".join(stem_token(word.lower()) for word in words)
+        if entity not in entities:
+            entities.append(entity)
     return entities
+
+
+def story_entities(text: str) -> set[str]:
+    """Возвращает имена, названия и студии в тексте — без падежных окончаний."""
+    return set(story_entities_ordered(text))
 
 
 def repeat_reason(new_text: str, previous_news) -> str | None:

@@ -60,6 +60,7 @@ from digest.collage import (
 )
 from digest.compose import (
     generate_digest_text,
+    plan_news_budgets,
 )
 from digest.config import (
     load_config,
@@ -255,12 +256,13 @@ def main(argv=None) -> int:
             LOG.info("Новостей прошлого кинодня нет — проверять повторы не с чем")
         LOG.info(
             "Критерии: новости — окно %s ч, минимум просмотров %s, "
-            "рейтинг = просмотры с поправкой на возраст / медиана страницы канала "
-            "(RSS — фиксированный %s), одна история из нескольких источников — один пункт "
-            "с суммой рейтингов, вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 "
-            "с известным режиссёром, кастинг/кадры/интервью %.2f), "
-            "не больше одной новости на франшизу, повторы прошлого кинодня исключаются, "
-            "новости сверх %s — только с весом ≥ %.2f; "
+            "рейтинг = max(просмотры с поправкой на возраст / медиана страницы канала) "
+            "+ 0.25 × остальные источники (общая ссылка — один голос; RSS — %s), "
+            "одна история из нескольких источников — один пункт, "
+            "вес = рейтинг × тема (мажор 1.6, трейлер 1.4 или 1.6 с известным режиссёром, "
+            "кастинг/кадры/интервью %.2f, слух без подтверждения ×0.7), "
+            "не больше одной новости на человека и на франшизу, повторы прошлого кинодня "
+            "исключаются, новости сверх %s — только с весом ≥ %.2f и в бюджете поста; "
             "каналы: %s; RSS: %s",
             cfg.news_max_age_hours,
             cfg.min_news_views or "без ограничения",
@@ -303,6 +305,14 @@ def main(argv=None) -> int:
             [person["photo_url"] for person in celebrities if person.get("photo_url")]
         )
 
+        timer.mark("премьеры")
+        premieres = get_daily_premieres(cfg, now)
+        LOG.info(
+            "Премьеры дня (%s): %s",
+            len(premieres),
+            [f"{item['title']} ({item['kind']})" for item in premieres] or "нет",
+        )
+
         timer.mark("новости")
         user_news, next_offset = get_user_submitted_news(cfg)
         final_news = list(user_news[:3])
@@ -325,12 +335,25 @@ def main(argv=None) -> int:
                 if len(final_news) >= 3:
                     break
 
+        # Бюджет длины считается до генерации: третья новость остаётся
+        # только если на неё есть место в посте (иначе две сильные лучше
+        # трёх обрезанных). Пост и архив должны совпадать с тем, что вышло.
+        plan = plan_news_budgets(final_news, celebrities, premieres, now)
+        if len(plan.news) < len(final_news):
+            LOG.info(
+                "Бюджет длины: в пост идут %s из %s новостей",
+                len(plan.news), len(final_news),
+            )
+        final_news = plan.news
+        channel_news = [text for text in channel_news if text in final_news]
+        post_user_news = [text for text in user_news[:3] if text in final_news]
+
         if recorder:
             run_id = os.getenv("GITHUB_RUN_ID", "")
             try:
                 recorder.save(
                     previous_news=previous_news,
-                    user_news=user_news[:3],
+                    user_news=post_user_news,
                     channel_news=channel_news,
                     run_label=f"запуска {run_id}" if run_id else "",
                 )
@@ -353,19 +376,11 @@ def main(argv=None) -> int:
         else:
             LOG.info("Итоговая новость %s [прислали боту]: %s", index, item[:150])
 
-    timer.mark("премьеры")
-    premieres = get_daily_premieres(cfg, now)
-    LOG.info(
-        "Премьеры дня (%s): %s",
-        len(premieres),
-        [f"{item['title']} ({item['kind']})" for item in premieres] or "нет",
-    )
-
     if not final_news and not celebrities and not premieres:
         raise RuntimeError("Не удалось собрать ни новостей, ни именинников")
 
     timer.mark("текст поста")
-    text = generate_digest_text(cfg, now, celebrities, final_news, premieres)
+    text = generate_digest_text(cfg, now, celebrities, final_news, premieres, plan=plan)
     record = health.record(
         today, news=len(final_news), people=len(celebrities), premieres=len(premieres)
     )
@@ -400,8 +415,8 @@ def main(argv=None) -> int:
             message_id=message_id,
             text=text,
             writer=record["writer"],
-            user_news=user_news[:3],
-            news_details=[item for item in picked_details if item["text"] in channel_news],
+            user_news=post_user_news,
+            news_details=[item for item in picked_details if item["text"] in final_news],
             celebrities=celebrities,
             premieres=premieres,
         )

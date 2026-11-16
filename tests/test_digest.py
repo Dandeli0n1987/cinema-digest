@@ -84,7 +84,9 @@ class StillsAndTrailersTest(unittest.TestCase):
         clusters = m.cluster_stories([still, trailer])
         self.assertEqual(len(clusters), 1)
         self.assertIn("трейлер", clusters[0]["text"])
-        self.assertAlmostEqual(clusters[0]["score"], 4.0)
+        # Подтверждение с убывающей отдачей: 3.0 + 0.25 × 1.0 = 3.25,
+        # а не сумма 4.0 (перепечатка не удваивает вес).
+        self.assertAlmostEqual(clusters[0]["score"], 3.25)
 
 
 class ThemeTest(unittest.TestCase):
@@ -356,7 +358,9 @@ class ForecastAndMergeTest(unittest.TestCase):
         ]
         clusters = m.cluster_stories(posts)
         self.assertEqual(len(clusters), 1)
-        self.assertAlmostEqual(clusters[0]["score"], 2.1)
+        # 1.1 + 0.25 × 1.0 = 1.35: два канала подтверждают историю,
+        # но второй не удваивает рейтинг.
+        self.assertAlmostEqual(clusters[0]["score"], 1.35)
 
     def test_shared_story_does_not_use_channel_quota(self):
         shared = cluster("Вышел тизер финала «Эмили в Париже».", 2.0, channel="a", sources=["a", "b"])
