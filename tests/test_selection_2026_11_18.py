@@ -201,6 +201,40 @@ class ReprintTest(unittest.TestCase):
         self.assertEqual(reprint_theme_cap(theme, text, ["film.ru", "intermedia.ru"]), theme)
 
 
+class IconicRoleTest(unittest.TestCase):
+    """Подтверждённый кастинг ключевой франшизы — событие, а не рядовой кастинг.
+
+    Решение автора 18.11: «конечно Бонд событие». Инвариант «трейлер важнее
+    кастинга» держится: тема 1.4, как у трейлера, а не 1.6 мажора.
+    """
+
+    def test_confirmed_bond_is_an_event(self):
+        for text in (
+            BOND,
+            "Роберт Паттинсон стал новым Джеймсом Бондом.",
+            "Студия утвердила актёра на роль Бэтмена.",
+        ):
+            self.assertEqual(significance_factor(text), TRAILER_THEME, text)
+
+    def test_routine_casting_stays_minor(self):
+        for text in (
+            "Крис Пайн и Николас Кейдж снимутся в «Американской эпопее».",
+            "К касту «Дюны» присоединился актёр Джейкоб Элорди.",
+            "Актриса снимется в «Дюне 3» в эпизоде.",
+        ):
+            self.assertEqual(significance_factor(text), MINOR_THEME, text)
+
+    def test_official_word_alone_is_not_casting(self):
+        # «Официально» рядом с хронометражем — не назначение.
+        self.assertEqual(
+            significance_factor("Официально: «Мстители: Судный день» будут длиться 2 часа 29 минут."),
+            NEUTRAL_THEME,
+        )
+
+    def test_new_director_is_not_casting(self):
+        self.assertEqual(significance_factor("Утвердили нового директора студии."), NEUTRAL_THEME)
+
+
 class PostShapeTest(unittest.TestCase):
     """Пост 17.11: два пункта из одного канала — монолог."""
 
