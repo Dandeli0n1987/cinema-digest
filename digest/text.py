@@ -424,13 +424,40 @@ def story_entities(text: str) -> set[str]:
     return set(story_entities_ordered(text))
 
 
+# Слух, который подтвердился, — новая новость, а не повтор вчерашней.
+# 17.11 из-за «общих имён» (джеймс бонд, роберт паттинсон) отбросили
+# подтверждение «Паттинсон официально стал Бондом»: 15.11 писали, что он
+# «главный претендент». Улика вчерашнего дня — «претендент/может/слух»,
+# нынешняя новость — «официально/утвердили/подтвердили».
+ESCALATION_RE = re.compile(
+    r"\bофициально\b|\bутверд\w*|\bподтверд\w*|\bобъявил\w*|\bназначен\w*|"
+    r"\bстал[аи]?\b|\bподписал\w*",
+    re.IGNORECASE,
+)
+
+SPECULATION_RE = re.compile(
+    r"\bпретендент\w*|\bкандидат\w*|\bможет\b|\bмогут\b|\bслух\w*|\bякобы\b|"
+    r"\bрассматрива\w*|\bобсужда\w*|\bпереговор\w*|\bпланиру\w*",
+    re.IGNORECASE,
+)
+
+
+def is_escalation(new_text: str, previous_text: str) -> bool:
+    """История не повторилась, а продвинулась: слух → подтверждение."""
+    return bool(
+        ESCALATION_RE.search(lead_sentence(new_text))
+        and SPECULATION_RE.search(lead_sentence(previous_text))
+    )
+
+
 def repeat_reason(new_text: str, previous_news) -> str | None:
     """Почему новость повторяет прошлый кинодень.
 
     Сначала проверяем ссылки: один и тот же материал не должен выйти дважды.
     Затем — имена и названия: вчерашняя сага про DC остаётся той же сагой,
     даже если сегодня пересказана другими словами. И только потом — общий
-    текст пересказа.
+    текст пересказа. Исключение — развитие истории: если вчера был слух или
+    претендент, а сегодня подтверждение, это новая новость.
     """
     previous = [text for text in previous_news if text]
     if not previous:
@@ -446,6 +473,10 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
     for text in previous:
         shared_entities = entities & story_entities(text)
         if len(shared_entities) >= 2:
+            # Слух → подтверждение: вчера «может/претендент», сегодня
+            # «официально/утвердили». Это не повтор, а новая новость.
+            if is_escalation(new_text, text):
+                continue
             common = ", ".join(sorted(shared_entities)[:3])
             return f"общие имена: {common}"
         # Вчера писали про того же человека, и сегодня совпадает не только
@@ -458,7 +489,15 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
             if len(shared_words) >= 4:
                 return f"имя и общий сюжет: {next(iter(shared_entities))}"
 
-    return duplicate_reason(new_text, previous)
+    # Последний рубеж — общий сюжет пересказа. Тот же пропуск для развития
+    # истории: «претендент» вчера и «официально утверждён» сегодня — не повтор.
+    for text in previous:
+        if is_escalation(new_text, text):
+            continue
+        reason = duplicate_reason(new_text, [text])
+        if reason:
+            return reason
+    return None
 
 
 def lead_titles(text: str) -> set[str]:

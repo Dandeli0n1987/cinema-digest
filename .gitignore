@@ -11,3 +11,4 @@ nav_state.json
 nav_state.json.tmp
 dsh-presets/
 dsh-superagent-prototype/
+.tmp-logs/
