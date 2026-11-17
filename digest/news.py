@@ -43,6 +43,7 @@ from .ranking import (
     is_box_office_news,
     is_repeat_trailer,
     post_value,
+    reprint_theme_cap,
     select_top_clusters,
     significance_factor,
     theme_for_cluster,
@@ -667,6 +668,15 @@ def get_top_channel_news(
                 "Слух без подтверждения: тема %.2f → %.2f: %s",
                 base_theme, cluster["theme"], cluster["text"][:80],
             )
+        # Русская перепечатка пересказывает чужую рецензию: тема 1.4 (уровень
+        # трейлера) давала «Рецензии на сериалы» проходной вес.
+        capped = reprint_theme_cap(cluster["theme"], cluster["text"], cluster["sources"])
+        if capped != cluster["theme"]:
+            LOG.info(
+                "Перепечатка не поднимает тему: %.2f → %.2f: %s",
+                cluster["theme"], capped, cluster["text"][:80],
+            )
+            cluster["theme"] = capped
         # Сборы в ежедневном посте — рядовая новость, а не «самое интересное
         # за день»: тема 1.0 вместо 1.4. Иначе касса с тремя перепечатками
         # обгоняла трейлеры и крупные события (16.11).

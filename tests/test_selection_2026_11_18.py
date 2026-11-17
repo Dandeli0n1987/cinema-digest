@@ -1,0 +1,212 @@
+"""Отбор новостей 17–18.11: фильтры, дедуп, тема и голоса перепечаток.
+
+Разбор живых запусков:
+- 17.11 (run 44034520332): в пост попали мем «POV: смотришь „Мстителей“…»
+  и светское фото Кэйли Спэни, а «Паттинсон официально стал Джеймсом Бондом»
+  не попало вообще — посты отбросили как «не про кино» (в CINEMA_TOPIC_RE
+  не было «роли») и как «повтор прошлого кинодня» (15.11 писали «претендент»).
+- 18.11 (dry-run 44186481148): кастинг «снимутся в „Американской эпопее“»
+  с четырьмя перепечатками шёл нейтральной темой 1.0 и обошёл трейлеры;
+  рецензия film.ru получала тему трейлера 1.4.
+"""
+
+import unittest
+
+import main as m
+from digest.filters import (
+    CINEMA_TOPIC_RE,
+    low_value_news_reason,
+    social_or_meme_reason,
+)
+from digest.ranking import (
+    CONFIRMATION_BONUS_CAP,
+    MINOR_THEME,
+    NEUTRAL_THEME,
+    TRAILER_THEME,
+    confirmation_score,
+    independent_voices,
+    reprint_theme_cap,
+    significance_factor,
+    theme_for_cluster,
+)
+from digest.text import is_escalation, repeat_reason
+
+
+BOND = "Роберт Паттинсон официально утвержден на роль Джеймса Бонда."
+BOND_RUMOR = (
+    "Роберт Паттинсон стал главным претендентом на роль Джеймса Бонда. "
+    "Студия Amazon MGM рассматривает кандидатуру."
+)
+MEME = (
+    "POV: смотришь «Мстителей: Судный день» и видишь, как в третьем акте "
+    "из портала выходит Роберт Паттинсон"
+)
+SOCIAL = (
+    "Прекрасная Кэйли Спэни на прошедшем спецпоказе второго сезона «Грызни» "
+    "в Лос-Анджелесе ❤️"
+)
+
+
+class CinemaTopicTest(unittest.TestCase):
+    """Фильтр «не про кино» не должен выбрасывать новости про роли и франшизы."""
+
+    def test_bond_casting_is_cinema(self):
+        self.assertTrue(CINEMA_TOPIC_RE.search(BOND))
+
+    def test_role_and_banner_are_cinema(self):
+        self.assertTrue(
+            CINEMA_TOPIC_RE.search("В Лондоне красуется баннер с Паттинсоном в роли Бонда.")
+        )
+
+    def test_politics_still_filtered(self):
+        self.assertFalse(
+            CINEMA_TOPIC_RE.search("Правительство утвердило бюджет на следующий год.")
+        )
+
+
+class MemeAndSocialTest(unittest.TestCase):
+    """Мем и светская хроника — не новость, даже если лексика кинематографическая."""
+
+    def test_meme_is_skipped(self):
+        self.assertEqual(low_value_news_reason(MEME), "мем вместо новости")
+
+    def test_red_carpet_is_skipped(self):
+        self.assertEqual(low_value_news_reason(SOCIAL), "светская хроника вместо новости")
+
+    def test_premiere_with_event_is_news(self):
+        self.assertIsNone(
+            social_or_meme_reason(
+                "В Лос-Анджелесе прошла мировая премьера «Клиффа Бута»: критики "
+                "разнесли фильм."
+            )
+        )
+
+    def test_award_at_festival_is_news(self):
+        self.assertIsNone(
+            social_or_meme_reason(
+                "Актриса посетила Каннский фестиваль и получила приз за роль. "
+                "Жюри отметило её работу."
+            )
+        )
+
+
+class RepeatEscalationTest(unittest.TestCase):
+    """Слух, который подтвердился, — новая новость, а не повтор вчерашней."""
+
+    def test_confirmation_after_rumor_is_not_repeat(self):
+        self.assertTrue(is_escalation(BOND, BOND_RUMOR))
+        self.assertIsNone(repeat_reason(BOND, [BOND_RUMOR]))
+
+    def test_confirmation_after_rumor_is_not_repeat_by_common_story(self):
+        # Тот же путь, но совпадение только по общему сюжету пересказа.
+        self.assertIsNone(
+            repeat_reason(
+                "Роберт Паттинсон официально стал новым Джеймсом Бондом. "
+                "Студия Amazon MGM назвала исполнителя.",
+                [BOND_RUMOR],
+            )
+        )
+
+    def test_same_rumor_twice_is_repeat(self):
+        self.assertIsNotNone(
+            repeat_reason(
+                "По слухам, Роберт Паттинсон может стать Джеймсом Бондом.",
+                [BOND_RUMOR],
+            )
+        )
+
+    def test_comments_about_same_event_are_repeat(self):
+        self.assertIsNotNone(
+            repeat_reason(
+                "Джеймс Ганн прокомментировал увольнение из DC Studios.",
+                ["Джеймса Ганна уволили из DC Studios."],
+            )
+        )
+
+
+class ThemeGapsTest(unittest.TestCase):
+    """Тема не должна промахиваться мимо кастинга и кадров из ролика."""
+
+    def test_will_star_forms_are_minor(self):
+        for text in (
+            "Крис Пайн и Николас Кейдж снимутся в «Американской эпопее».",
+            "Актриса снимется в новом фильме Нолана.",
+            "Актёр снимается в двух проектах подряд.",
+        ):
+            self.assertEqual(significance_factor(text), MINOR_THEME, text)
+
+    def test_director_will_shoot_is_not_minor(self):
+        self.assertNotEqual(
+            significance_factor("Кристофер Нолан снимет новый фильм для Universal."),
+            MINOR_THEME,
+        )
+
+    def test_stills_from_trailer_are_minor(self):
+        self.assertEqual(
+            significance_factor("«Третий лишний» возвращается: смотрим кадры из первого трейлера"),
+            MINOR_THEME,
+        )
+
+    def test_trailer_with_poster_is_still_trailer(self):
+        self.assertEqual(
+            significance_factor("Вышел трейлер «Дюны 3». Вместе с роликом показали постер."),
+            TRAILER_THEME,
+        )
+
+    def test_reviews_are_reception(self):
+        self.assertEqual(
+            significance_factor("Первые отзывы на «Клиффа Бута»."),
+            TRAILER_THEME,
+        )
+
+
+class ReprintTest(unittest.TestCase):
+    """Перепечатка — один голос: и в слухе, и в теме рецензии."""
+
+    def reprints(self, count, relative=0.8):
+        names = ["intermedia.ru", "kinonews.ru", "film.ru", "kg-portal.ru"][:count]
+        return [
+            {"channel": name, "relative": relative, "text": "Слух (https://%s/x)." % name}
+            for name in names
+        ]
+
+    def test_reprints_are_one_independent_source(self):
+        self.assertEqual(independent_voices(self.reprints(4)), 1)
+
+    def test_rumor_reprinted_by_feeds_is_still_penalized(self):
+        text = "По слухам, студию покинул руководитель после скандала."
+        base = significance_factor(text)
+        self.assertAlmostEqual(
+            theme_for_cluster(text, [p["channel"] for p in self.reprints(3)],
+                              self.reprints(3)),
+            round(base * 0.7, 3),
+        )
+
+    def test_bonus_is_capped(self):
+        many = [
+            {"channel": chr(ord("a") + index), "relative": 1.0}
+            for index in range(6)
+        ]
+        self.assertAlmostEqual(confirmation_score(many), 1.0 + CONFIRMATION_BONUS_CAP)
+
+    def test_reprint_review_does_not_raise_theme(self):
+        text = "Рецензия на первые эпизоды сериала «Тяжелый люкс»: не плачет тот, кто не смеется"
+        theme = significance_factor(text)
+        self.assertEqual(theme, TRAILER_THEME)
+        self.assertEqual(reprint_theme_cap(theme, text, ["film.ru"]), NEUTRAL_THEME)
+
+    def test_reprint_trailer_keeps_theme(self):
+        text = "Первый трейлер финальной «Эмили в Париже»."
+        theme = significance_factor(text)
+        self.assertEqual(reprint_theme_cap(theme, text, ["film.ru", "intermedia.ru"]), theme)
+
+
+class PostShapeTest(unittest.TestCase):
+    """Пост 17.11: два пункта из одного канала — монолог."""
+
+    def test_channel_quota_is_two(self):
+        self.assertEqual(m.MAX_NEWS_PER_CHANNEL, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

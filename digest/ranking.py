@@ -10,6 +10,7 @@ from .constants import (
     MAX_NEWS_PER_CHANNEL,
     OFFICIAL_SOURCE_HOSTS,
     PRIMARY_SOURCE_HOSTS,
+    REPRINT_SOURCES,
     VIEWS_HALF_AGE_HOURS,
     VIEWS_MIN_AGE_HOURS,
 )
@@ -29,13 +30,15 @@ from .text import (
 
 
 # Подтверждение источниками: сильнейший пересказ задаёт рейтинг, остальные
-# добавляют по четверти, но не больше +1.0. Раньше рейтинг был суммой всех
+# добавляют по четверти, но не больше +0.5. Раньше рейтинг был суммой всех
 # источников, и пять перепечаток одного слуха давали 5× — больше, чем
 # одиночное увольнение (13.11: «Доктора Думу» перепечатали пять каналов).
+# 18.11 русские перепечатки снова начали добирать до +1.0 и кастинг обошёл
+# трейлеры — поэтому потолок бонуса опущен до половины.
 CONFIRMATION_BONUS = 0.25
 
 
-CONFIRMATION_BONUS_CAP = 1.0
+CONFIRMATION_BONUS_CAP = 0.5
 
 
 def age_adjusted_views(views: int, age_hours: float) -> float:
@@ -199,31 +202,62 @@ def story_origin(post: dict) -> str:
     return post.get("channel", "")
 
 
-def confirmation_score(posts: list[dict]) -> float:
-    """Рейтинг истории: сильнейший голос + четверть от остальных.
+def is_reprint(post: dict) -> bool:
+    """Пост из русской перепечатки (RSS): независимым источником не считается."""
+    return str(post.get("channel", "")) in REPRINT_SOURCES
 
-    Сначала берём лучший пост каждого канала (канал не подтверждает сам
-    себя второй публикацией), затем склеиваем голоса с общей ссылкой:
-    одна и та же статья из двух каналов — один голос. Лучший голос задаёт
-    рейтинг, остальные добавляют по четверти, но не больше +1.0.
-    """
-    best_by_channel: dict[str, dict] = {}
+
+def best_posts_by_channel(posts: list[dict]) -> dict[str, dict]:
+    """Лучший пост каждого канала: канал не подтверждает сам себя."""
+    best: dict[str, dict] = {}
     for post in posts:
         channel = post.get("channel", "")
         relative = float(post.get("relative", 0.0))
-        if channel not in best_by_channel or relative > float(
-            best_by_channel[channel].get("relative", 0.0)
-        ):
-            best_by_channel[channel] = post
+        if channel not in best or relative > float(best[channel].get("relative", 0.0)):
+            best[channel] = post
+    return best
+
+
+def voice_map(posts: list[dict]) -> dict[str, float]:
+    """Голоса подтверждения: лучший пост канала, общая ссылка — один голос.
+
+    Канал не подтверждает сам себя второй публикацией, а одна и та же статья
+    из двух каналов — один голос. Ссылки русских перепечаток разные, поэтому
+    здесь они остаются разными голосами: бонус ограничен CONFIRMATION_BONUS_CAP,
+    а «независимость» слуха считается отдельно (independent_voices).
+    """
     voices: dict[str, float] = {}
-    for post in best_by_channel.values():
+    for post in best_posts_by_channel(posts).values():
         origin = story_origin(post)
         relative = float(post.get("relative", 0.0))
         if relative > voices.get(origin, 0.0):
             voices[origin] = relative
-    if not voices:
+    return voices
+
+
+def independent_voices(posts: list[dict]) -> int:
+    """Сколько независимых источников подтверждают историю.
+
+    Русские перепечатки (intermedia, kinonews, film.ru, kg-portal) — один
+    голос: у них разные адреса, но это пересказ одного материала. Иначе
+    слух, который перепечатали две ленты, терял штраф ×0.7.
+    """
+    origins = {
+        "перепечатка" if is_reprint(post) else story_origin(post)
+        for post in best_posts_by_channel(posts).values()
+    }
+    return len(origins)
+
+
+def confirmation_score(posts: list[dict]) -> float:
+    """Рейтинг истории: сильнейший голос + четверть от остальных.
+
+    Лучший голос задаёт рейтинг, остальные добавляют по четверти, но не
+    больше CONFIRMATION_BONUS_CAP: перепечатка не удваивает и не утраивает вес.
+    """
+    values = sorted(voice_map(posts).values(), reverse=True)
+    if not values:
         return 0.0
-    values = sorted(voices.values(), reverse=True)
     bonus = sum(values[1:]) * CONFIRMATION_BONUS
     return values[0] + min(bonus, CONFIRMATION_BONUS_CAP)
 
@@ -401,6 +435,7 @@ DIRECTOR_RE = re.compile(
 # «Как ограбить банк» с весом 1.0 уступил вирусному мнению Грилло).
 RECEPTION_RE = re.compile(
     r"Rotten Tomatoes|Metacritic|\bIMDb\b|\bсвежест\w*|оценк\w* критик|рецензи\w*|"
+    r"\bотзыв\w*|"
     r"\bкассов\w*|\bсбор(?:ы|ов|ам|ах)\b|\bсобрал\w*|\bзаработал\w*",
     re.IGNORECASE,
 )
@@ -475,10 +510,16 @@ SIGNIFICANCE_MINOR = tuple(
         r"\bфото",
         # «Снимки», но не «снимет»/«снимут»: «Нолан снимет фильм» — не минор.
         r"\bсним(?:ок|ки|ков|ках|ками)\b",
+        # «Снимутся/снимается» — это кастинг, а «снимет/снимут» — новость
+        # о производстве. 18.11: «Крис Пайн и Николас Кейдж снимутся»
+        # с четырьмя перепечатками шло нейтральным весом и обошло трейлеры.
+        r"\bсним(?:ется|утся|ается|аются|ешься)\b",
         r"\bсыгра\w*",
         r"\bисполнит роль",
+        r"\bсыграет роль",
+        r"\bутвержд\w* (?:на|в) роль",
         r"\bкастинг",
-        r"\bприсоединил",
+        r"\bприсоедин\w*",
         r"\bремейк",
         r"\bпереснимут",
         r"\bинтервью",
@@ -520,6 +561,14 @@ DENIAL_RE = re.compile(
 
 
 STILL_RE = re.compile(r"\b(?:кадр|постер|фото)\w*", re.IGNORECASE)
+
+
+# «Смотрим кадры из первого трейлера» — это кадры, а не ролик: слово
+# «трейлер» в такой строке раньше поднимало тему до 1.4 (18.11).
+STILLS_OF_TRAILER_RE = re.compile(
+    r"\b(?:кадр|постер|фото|снимк)\w*\s+(?:из|в)\s+(?:\w+\s+){0,3}(?:трейлер|тизер)",
+    re.IGNORECASE,
+)
 
 
 # Слух без второго источника — не событие, но и не мусор: понижаем тему,
@@ -626,6 +675,9 @@ def significance_factor(text: str) -> float:
         if DENIAL_RE.search(lead):
             return NEUTRAL_THEME
         return MAJOR_THEME
+    if STILLS_OF_TRAILER_RE.search(lead):
+        # «Кадры из первого трейлера» — кадры, а не ролик.
+        return MINOR_THEME
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
         if DIRECTOR_RE.search(lead):
             # Ролик известного режиссёра — событие, даже если не первый.
@@ -656,12 +708,31 @@ def theme_for_cluster(text: str, sources, posts=None) -> float:
     if not is_rumor(text):
         return theme
     if posts is not None:
-        independent = len({story_origin(post) for post in posts})
+        independent = independent_voices(posts)
     else:
-        independent = len(sources)
+        independent = 1 if set(map(str, sources)) & REPRINT_SOURCES else len(sources)
     if independent < 2:
         return round(theme * RUMOR_THEME, 3)
     return theme
+
+
+def reprint_theme_cap(theme: float, text: str, sources) -> float:
+    """Перепечатка не поднимает тему до уровня события.
+
+    Русские ленты пересказывают чужую рецензию, и тема 1.4 (как у трейлера)
+    давала «Рецензии на сериалы» проходной вес. Трейлеры и мажор не трогаем:
+    «второй тизер» из перепечатки всё равно остаётся тем, чем был.
+    """
+    if theme <= NEUTRAL_THEME:
+        return theme
+    if not sources or any(str(name) not in REPRINT_SOURCES for name in sources):
+        return theme
+    lead = theme_lead(text)
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_TRAILER):
+        return theme
+    if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
+        return theme
+    return NEUTRAL_THEME
 
 
 def post_value(post: dict) -> tuple[int, int, int, int]:

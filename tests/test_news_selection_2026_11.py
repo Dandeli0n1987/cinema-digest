@@ -51,7 +51,8 @@ class ConfirmationScoreTest(unittest.TestCase):
 
     def test_bonus_is_capped_and_channel_not_counted_twice(self):
         many = [{"channel": chr(ord("a") + index), "relative": 1.0} for index in range(6)]
-        self.assertAlmostEqual(m.confirmation_score(many), 2.0)
+        # Потолок бонуса +0.5 (18.11): при +1.0 перепечатки догоняли трейлеры.
+        self.assertAlmostEqual(m.confirmation_score(many), 1.5)
         same = [
             {"channel": "a", "relative": 1.0},
             {"channel": "a", "relative": 5.0},
