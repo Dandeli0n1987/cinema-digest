@@ -421,6 +421,36 @@ class LinksTest(unittest.TestCase):
             "Студия закрылась без объяснений.",
         )
 
+    def test_title_page_link_used_for_trailer(self):
+        """18.11: у тизера «Голицына» в посте была только страница Кинопоиска.
+
+        Ролик ушёл без ссылки, хотя смотреть его можно было по этой ссылке.
+        """
+        a = self.post(
+            "Данила Козловский в тизере (https://www.kinopoisk.ru/series/13159704/) "
+            "исторического сериала «Голицын».",
+            "kinopoisk_soon",
+        )
+        origin = {}
+        text = m.borrow_link(a, [a], origin)
+        self.assertIn("kinopoisk.ru/series/13159704", text)
+        self.assertEqual(origin["link"], "страница тайтла, из текста kinopoisk_soon")
+
+    def test_video_without_links_gets_source_post(self):
+        """Ролик без внешних ссылок: ведём на пост, где лежит видео."""
+        a = self.post("Тизер «Голицына». Данила Козловский в исторической драме.", "kp")
+        a["permalink"] = "https://t.me/kp/29296"
+        origin = {}
+        text = m.borrow_link(a, [a], origin)
+        self.assertIn("t.me/kp/29296", text)
+        self.assertEqual(origin["link"], "видео в посте, kp")
+
+    def test_news_without_links_stays_unlinked(self):
+        """Обычная новость без первоисточника — без ссылки (не на канал)."""
+        a = self.post("Сёстры Вачовски хотят вернуть права на «Матрицу».", "qewbsnews")
+        a["permalink"] = "https://t.me/qewbsnews/12"
+        self.assertNotIn("t.me", m.borrow_link(a, [a]))
+
     def test_primary_article_beats_telegram_permalink(self):
         a = self.post("Тизер «Эмили».", "deadline")
         a["link"] = "https://deadline.com/x/emily"
