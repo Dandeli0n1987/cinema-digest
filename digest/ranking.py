@@ -91,7 +91,10 @@ def link_rank(url: str, video: bool = False) -> int | None:
     Для ролика первым идёт YouTube, для обычной новости — первоисточник
     (Deadline, THR, Variety): перепечатку из канала или русской новостной
     ленты в пост не ставим. Страница тайтла (Кинопоиск, Иви, Wink) — ссылка
-    последнего разряда: не пересказ, но и не первоисточник.
+    последнего разряда: не пересказ, но и не первоисточник. У ролика есть ещё
+    разряд ниже — статья-перепечатка, где этот ролик и лежит: решение автора
+    18.11, «у трейлера ссылка должна быть». Для обычной новости перепечатка
+    по-прежнему не годится.
     """
     host = link_host(url)
     if not host:
@@ -104,6 +107,8 @@ def link_rank(url: str, video: bool = False) -> int | None:
         return 2 if video else 1
     if _domain_in(host, TITLE_PAGE_HOSTS):
         return 3
+    if video and _domain_in(host, REPRINT_SOURCES):
+        return 4
     return None
 
 
@@ -172,6 +177,8 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
             label = "официальный источник"
         elif _domain_in(link_host(url), TITLE_PAGE_HOSTS):
             label = "страница тайтла"
+        elif video and _domain_in(link_host(url), REPRINT_SOURCES):
+            label = "статья с роликом"
         else:
             label = "первоисточник"
         origin["link"] = f"{label}, {source}"
@@ -819,7 +826,9 @@ def post_value(post: dict) -> tuple[int, int, int, int]:
     else:
         kind = 1
     rank = post_link_rank(post)
-    link_score = 3 - rank if rank is not None else 0
+    # Перепечатка у ролика (разряд 4) — ссылка последнего средства: она
+    # пригодится в тексте, но выбор представителя не перевешивает.
+    link_score = max(0, 3 - rank) if rank is not None else 0
     return kind, link_score, post["views"], len(text)
 
 
