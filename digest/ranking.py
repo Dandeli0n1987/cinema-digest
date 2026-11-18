@@ -11,6 +11,7 @@ from .constants import (
     OFFICIAL_SOURCE_HOSTS,
     PRIMARY_SOURCE_HOSTS,
     REPRINT_SOURCES,
+    TITLE_PAGE_HOSTS,
     VIEWS_HALF_AGE_HOURS,
     VIEWS_MIN_AGE_HOURS,
 )
@@ -89,7 +90,8 @@ def link_rank(url: str, video: bool = False) -> int | None:
 
     Для ролика первым идёт YouTube, для обычной новости — первоисточник
     (Deadline, THR, Variety): перепечатку из канала или русской новостной
-    ленты в пост не ставим.
+    ленты в пост не ставим. Страница тайтла (Кинопоиск, Иви, Wink) — ссылка
+    последнего разряда: не пересказ, но и не первоисточник.
     """
     host = link_host(url)
     if not host:
@@ -100,6 +102,8 @@ def link_rank(url: str, video: bool = False) -> int | None:
         return 1 if video else 0
     if _domain_in(host, OFFICIAL_SOURCE_HOSTS):
         return 2 if video else 1
+    if _domain_in(host, TITLE_PAGE_HOSTS):
+        return 3
     return None
 
 
@@ -138,8 +142,9 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
     Ссылки перепечаток (t.me-каналы, film.ru, kinonews и т.п.) из текста
     вырезаются: автор копирует оттуда новости и не хочет на них ссылаться.
     Из всех пересказов истории выбирается самая достойная ссылка: для ролика
-    — YouTube, иначе — первоисточник (Deadline, THR, Variety). Если ссылки
-    на первоисточник нет, новость выходит без ссылки, а не с перепечаткой.
+    — YouTube, иначе — первоисточник (Deadline, THR, Variety), затем страница
+    тайтла (Кинопоиск, Иви, Wink). У ролика ссылка обязательна: если внешних
+    ссылок нет вовсе, ведём на пост-источник, где это видео и лежит.
     """
     origin = origin if origin is not None else {}
     video = is_video_lead(best.get("text", ""))
@@ -165,9 +170,24 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
             label = "youtube"
         elif _domain_in(link_host(url), OFFICIAL_SOURCE_HOSTS):
             label = "официальный источник"
+        elif _domain_in(link_host(url), TITLE_PAGE_HOSTS):
+            label = "страница тайтла"
         else:
             label = "первоисточник"
         origin["link"] = f"{label}, {source}"
+    elif video:
+        # Ролик без ссылки бесполезен: смотреть некуда. Если внешних ссылок
+        # в постах нет вовсе (видео залито в Telegram), ведём на пост-источник —
+        # тем же правилом, что в «Главном за неделю» ставит пермалинк.
+        permalink = best.get("permalink") or next(
+            (post["permalink"] for post in posts if post.get("permalink")), ""
+        )
+        if permalink:
+            if canonical_url(permalink) not in canonical_urls(text):
+                text = attach_link(text, permalink)
+            origin["link"] = f"видео в посте, {best.get('channel', '')}"
+        else:
+            origin["link"] = "нет ссылки на первоисточник"
     else:
         origin["link"] = "нет ссылки на первоисточник"
     return text
