@@ -234,6 +234,28 @@ class IconicRoleTest(unittest.TestCase):
     def test_new_director_is_not_casting(self):
         self.assertEqual(significance_factor("Утвердили нового директора студии."), NEUTRAL_THEME)
 
+    def test_interview_about_appointment_is_opinion(self):
+        """Интервью о назначении — не назначение.
+
+        Выпуск 13:39 (run 44287457880): «Дени Вильнёв припомнил свои эмоции
+        перед назначением на пост режиссёра „Джеймса Бонда“» получил 1.4
+        как подтверждённый кастинг культовой франшизы и стал первым пунктом.
+        """
+        for text in (
+            "АНАЛИЗ ПРОДОЛЖАЕТСЯ: Дени Вильнёв припомнил свои эмоции перед "
+            "назначением на пост режиссёра «Джеймса Бонда».",
+            "Дени Вильнёв поделился эмоциями от работы над «Дюной».",
+            "Режиссёр вспомнил, как утверждал Паттинсона на роль Бонда.",
+        ):
+            self.assertEqual(significance_factor(text), MINOR_THEME, text)
+
+    def test_appointment_itself_is_still_event(self):
+        for text in (
+            "Дени Вильнёв назначен режиссёром «Джеймса Бонда».",
+            "Студия официально утвердила Паттинсона на роль Бэтмена под режиссурой Вильнёва.",
+        ):
+            self.assertEqual(significance_factor(text), TRAILER_THEME, text)
+
 
 class TriviaAndOpinionTest(unittest.TestCase):
     """18.11, боевой выпуск: пост заполнился справкой вместо трейлеров.
