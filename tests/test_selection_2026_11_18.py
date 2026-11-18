@@ -235,6 +235,54 @@ class IconicRoleTest(unittest.TestCase):
         self.assertEqual(significance_factor("Утвердили нового директора студии."), NEUTRAL_THEME)
 
 
+class TriviaAndOpinionTest(unittest.TestCase):
+    """18.11, боевой выпуск: пост заполнился справкой вместо трейлеров.
+
+    «Доктор Дум получил PG-13» (1.58), «День инвесторов Disney пройдёт
+    в мае 2027» (1.51) и «Брэд Питт объяснил отсутствие ДиКаприо» (1.51)
+    обошли три трейлера с темой 1.4.
+    """
+
+    def test_rating_and_runtime_are_trivia(self):
+        for text in (
+            "«Мстители: Доктор Дум» получили возрастной рейтинг PG-13.",
+            "Хронометраж фильма «Одиссея» — 2 часа 40 минут.",
+            "Длительность сериала — восемь эпизодов.",
+        ):
+            self.assertEqual(significance_factor(text), MINOR_THEME, text)
+
+    def test_corporate_calendar_is_trivia(self):
+        self.assertEqual(
+            significance_factor("Первый с 2020 года День инвесторов Disney пройдёт в мае 2027 года."),
+            MINOR_THEME,
+        )
+
+    def test_explanation_is_opinion(self):
+        for text in (
+            "Брэд Питт объяснил отсутствие Леонардо ДиКаприо в сиквеле.",
+            "Актриса отреагировала на слухи о третьем сезоне.",
+        ):
+            self.assertEqual(significance_factor(text), MINOR_THEME, text)
+
+    def test_event_news_keeps_theme(self):
+        self.assertEqual(
+            significance_factor("Вышел трейлер «Останься» с Джейком Джилленхолом."),
+            TRAILER_THEME,
+        )
+        self.assertEqual(
+            significance_factor("42 млн собрал Джонни Депп на старте проката."),
+            TRAILER_THEME,
+        )
+
+    def test_world_premiere_is_social(self):
+        self.assertEqual(
+            social_or_meme_reason(
+                "Ждём обзоры: Хантер Шефер и Мишель Йео на мировой премьере мини-сериала."
+            ),
+            "светская хроника вместо новости",
+        )
+
+
 class PostShapeTest(unittest.TestCase):
     """Пост 17.11: два пункта из одного канала — монолог."""
 
