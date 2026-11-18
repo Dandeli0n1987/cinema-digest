@@ -525,13 +525,31 @@ def fetch_tmdb_actor(
             (int(movie.get("vote_count") or 0) for movie in credits["cast"]),
             default=0,
         )
+        fame = fame_score(ru_views, sitelinks, popularity)
+        # ВРЕМЕННАЯ диагностика подбора фильмов (снять после разбора).
+        if fame >= MIN_ACTOR_FAME:
+            by_id = {movie.get("id"): movie for movie in credits["cast"]}
+            LOG.info(
+                "known_for %s: %s",
+                display_name,
+                "; ".join(
+                    "«%s» (votes %s, media %s, order %s, «%s»)"
+                    % (
+                        movie.get("title") or movie.get("name"),
+                        movie.get("vote_count"),
+                        movie.get("media_type"),
+                        (by_id.get(movie.get("id")) or {}).get("order"),
+                        (by_id.get(movie.get("id")) or {}).get("character"),
+                    )
+                    for movie in (person.get("known_for") or [])
+                ),
+            )
         movies = pick_films(
             credits,
             person.get("known_for") or [],
             display_name,
         )
         age = max(0, now_year - birth_year)
-        fame = fame_score(ru_views, sitelinks, popularity)
         LOG.info(
             "Именинник: %s (id %s), fame=%.2f (ru-wiki %s, языков %s, TMDB %.1f), "
             "ролей %s голосов, %s %s, фильмы: %s",
