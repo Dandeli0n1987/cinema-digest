@@ -141,6 +141,22 @@ def post_link_rank(post: dict) -> int | None:
     return min(ranks) if ranks else None
 
 
+def cluster_link_rank(cluster: dict) -> int | None:
+    """Лучшая ссылка истории целиком (None — ссылки нет ни в одном пересказе).
+
+    Смотрим все пересказы, а не только представителя: ролик мог прийти из
+    поста без ссылки, а ссылка на YouTube — в соседнем пересказе.
+    """
+    video = is_video_lead(cluster.get("text", ""))
+    ranks = [
+        link_rank(url, video)
+        for post in cluster.get("posts") or []
+        for url, _ in _post_links(post)
+    ]
+    ranks = [rank for rank in ranks if rank is not None]
+    return min(ranks) if ranks else None
+
+
 def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> str:
     """Текст представителя с лучшей ссылкой на первоисточник.
 
@@ -183,18 +199,10 @@ def borrow_link(best: dict, posts: list[dict], origin: dict | None = None) -> st
             label = "первоисточник"
         origin["link"] = f"{label}, {source}"
     elif video:
-        # Ролик без ссылки бесполезен: смотреть некуда. Если внешних ссылок
-        # в постах нет вовсе (видео залито в Telegram), ведём на пост-источник —
-        # тем же правилом, что в «Главном за неделю» ставит пермалинк.
-        permalink = best.get("permalink") or next(
-            (post["permalink"] for post in posts if post.get("permalink")), ""
-        )
-        if permalink:
-            if canonical_url(permalink) not in canonical_urls(text):
-                text = attach_link(text, permalink)
-            origin["link"] = f"видео в посте, {best.get('channel', '')}"
-        else:
-            origin["link"] = "нет ссылки на первоисточник"
+        # Ролик без ссылки не выпускаем (решение автора 18.11): «если что-то
+        # важное — ссылка бы нашлась». Поэтому пермалинк канала-перепечатки
+        # на место ссылки не ставим, историю отсеет select_top_clusters.
+        origin["link"] = "нет ссылки на первоисточник"
     else:
         origin["link"] = "нет ссылки на первоисточник"
     return text
@@ -933,6 +941,16 @@ def select_top_clusters(
 
     def try_add(cluster: dict, channel_limit: int | None) -> bool:
         nonlocal used_box_office
+        # Ролик без ссылки не выпускаем: смотреть его негде, а «если новость
+        # важная — ссылка бы нашлась» (решение автора 18.11). Обычная новость
+        # без первоисточника выходит как есть, без ссылки.
+        if (
+            cluster.get("posts")
+            and is_video_lead(cluster["text"])
+            and cluster_link_rank(cluster) is None
+        ):
+            LOG.info("Пропуск ролика без ссылки: %s", cluster["text"][:90])
+            return False
         # Лимит на канал нужен, чтобы большой канал не занял все слоты.
         # История, которую подтвердили несколько источников, — не его
         # «монополия», поэтому квоту канала она не тратит.

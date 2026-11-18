@@ -445,14 +445,39 @@ class LinksTest(unittest.TestCase):
         self.assertIn("kinopoisk.ru/series/13159704", text)
         self.assertEqual(origin["link"], "страница тайтла, из текста kinopoisk_soon")
 
-    def test_video_without_links_gets_source_post(self):
-        """Ролик без внешних ссылок: ведём на пост, где лежит видео."""
-        a = self.post("Тизер «Голицына». Данила Козловский в исторической драме.", "kp")
-        a["permalink"] = "https://t.me/kp/29296"
-        origin = {}
-        text = m.borrow_link(a, [a], origin)
-        self.assertIn("t.me/kp/29296", text)
-        self.assertEqual(origin["link"], "видео в посте, kp")
+    def test_video_without_links_is_not_selected(self):
+        """Ролик без ссылки не выпускаем: смотреть негде, а важный нашёл бы ссылку."""
+        trailer = {
+            "text": "Тизер «Голицына». Данила Козловский в исторической драме.",
+            "channel": "kp",
+            "sources": ["kp"],
+            "score": 3.0,
+            "posts": [self.post("Тизер «Голицына». Данила Козловский в исторической драме.", "kp")],
+        }
+        other = {
+            "text": "Студия отменила сериал «Икс».",
+            "channel": "a",
+            "sources": ["a"],
+            "score": 2.0,
+        }
+        self.assertEqual([c["text"] for c in m.select_top_clusters([trailer, other], 3)], [other["text"]])
+
+    def test_video_with_title_page_link_is_selected(self):
+        """Ссылка на страницу тайтла — уже ссылка: тизер в пост идёт."""
+        post = self.post(
+            "Данила Козловский в тизере (https://www.kinopoisk.ru/series/13159704/) «Голицына».",
+            "kp",
+        )
+        trailer = {
+            "text": post["text"],
+            "channel": "kp",
+            "sources": ["kp"],
+            "score": 3.0,
+            "posts": [post],
+        }
+        self.assertEqual(
+            [c["text"] for c in m.select_top_clusters([trailer], 3)], [post["text"]]
+        )
 
     def test_news_without_links_stays_unlinked(self):
         """Обычная новость без первоисточника — без ссылки (не на канал)."""
