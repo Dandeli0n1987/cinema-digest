@@ -379,18 +379,27 @@ class LinksTest(unittest.TestCase):
         return {"text": text, "channel": channel, "relative": relative, "adjusted": relative,
                 "views": 1000, "age_hours": 5.0}
 
-    def test_rss_republisher_link_is_not_used(self):
-        """film.ru и intermedia перепечатывают новости — ссылаться на них нельзя."""
-        a = self.post("Основной трейлер «Как приручить лису-2». Okko выпустил трейлер второго сезона.",
-                      "film.ru", 1.0)
-        a["link"] = "https://www.film.ru/news/lisa-2"
-        b = self.post("Okko показал трейлер второго сезона «Как приручить лису».", "intermedia.ru", 1.0)
-        b["link"] = "https://www.intermedia.ru/news/123"
+    def test_rss_republisher_link_is_not_used_for_news(self):
+        """film.ru и intermedia перепечатывают новости — в обычной новости их нет."""
+        a = self.post("Студия закрылась без объяснений.", "film.ru", 1.0)
+        a["link"] = "https://www.film.ru/news/closed"
         origin = {}
-        text = m.borrow_link(a, [a, b], origin)
+        text = m.borrow_link(a, [a], origin)
         self.assertNotIn("film.ru", text)
-        self.assertNotIn("intermedia", text)
         self.assertEqual(origin["link"], "нет ссылки на первоисточник")
+
+    def test_trailer_from_republisher_gets_article_link(self):
+        """У ролика ссылка должна быть: решение автора 18.11.
+
+        «Прайм-тайм» пришёл из film.ru и intermedia — прямого адреса ролика нет,
+        поэтому ставим статью, где он лежит, а не оставляем новость без ссылки.
+        """
+        a = self.post("Русский трейлер «Прайм-тайма» с Робертом Паттинсоном.", "film.ru")
+        a["link"] = "https://www.film.ru/news/russkiy-treyler-praym-tayma"
+        origin = {}
+        text = m.borrow_link(a, [a], origin)
+        self.assertIn("film.ru/news/russkiy-treyler-praym-tayma", text)
+        self.assertEqual(origin["link"], "статья с роликом, адрес статьи film.ru")
 
     def test_trailer_prefers_youtube_over_article(self):
         """«Эмили в Париже»: статья film.ru есть, но ролик на YouTube у Кинопоиска важнее."""
