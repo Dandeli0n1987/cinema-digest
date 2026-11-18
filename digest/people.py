@@ -117,17 +117,30 @@ def franchise_key(title: str) -> str:
 # огромную popularity, но подбора актёра по ним не описывают.
 VOICE_RE = re.compile(r"\((?:voice|голос\w*)\)", re.IGNORECASE)
 
+# Uncredited и камео: TMDB пишет это в character («Jedediah Smith (uncredited)»
+# у Оуэна Уилсона в «Ночь в Музее») — по такой роли актёра не знают.
+CAMEO_RE = re.compile(r"uncredited|\bcameo\b|\(deleted", re.IGNORECASE)
+
+# Роль не дальше 10-го места в титрах — ещё заметная. Дальше эпизоды.
+ROLE_ORDER_LIMIT = 10
+
 
 def _is_voice(movie: dict) -> bool:
     return bool(VOICE_RE.search(movie.get("character") or ""))
 
 
-def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str:
-    """Выбирает фильмы: сначала «чем известен» (known_for), потом credits.
+def _is_cameo(movie: dict) -> bool:
+    return bool(CAMEO_RE.search(movie.get("character") or ""))
 
-    known_for от TMDB — это как раз те работы, по которым актёра знают
-    (Ребекка Ромейн → «Люди Икс»). Раньше он учитывался только если credits
-    не давал двух фильмов, поэтому известность подменялась случайными ролями.
+
+def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str:
+    """Выбирает фильмы, по которым актёра знают: знаменитость, но с ролью.
+
+    Решение автора 18.11: фильм важнее места в титрах, но роль должна быть
+    заметной — не дальше 10-го места, без озвучек и камео. Раньше первым шёл
+    known_for TMDB, а второй фильм добирался по billing order: у Оуэна Уилсона
+    так вышло «Марли и я» (1-я строка титров, 4929 оценок) вместо «Армагеддона»
+    (8975) и «Чуда» (8474), а «Полночь в Париже» заслоняла более известное кино.
     """
     picked: list[tuple[str, int, int]] = []
     used: set = set()
@@ -143,88 +156,109 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
             keys.add(f"movie:{movie['id']}")
         return keys
 
-    def push(movie: dict, title: str, order: int, votes: int) -> bool:
-        """Добавляет фильм; True, если набрали лимит."""
-        keys = keys_for(movie, title)
-        if keys & used or title in {item[0] for item in picked}:
-            return False
-        used.update(keys)
-        picked.append((title, order, votes))
-        return len(picked) >= limit
-
-    # В known_for нет данных о франшизе — подтягиваем их из credits по id/названию.
+    # В known_for нет order, а он нужен для гейта «заметная роль»: подтягиваем
+    # запись из credits по id или названию.
     cast_index: dict = {}
     for movie in credits.get("cast", []):
         if movie.get("id"):
-            cast_index[movie["id"]] = movie
+            cast_index[("id", movie["id"])] = movie
+        for title in (movie.get("title"), movie.get("original_title")):
+            if title:
+                cast_index[("title", title)] = movie
+
+    pool: list[tuple] = []
+
+    def offer(movie: dict, title: str, order) -> None:
+        votes = int(movie.get("vote_count") or 0)
+        if votes < KNOWN_FOR_MIN_VOTES:
+            return
+        if order is not None and int(order) > ROLE_ORDER_LIMIT:
+            return
+        if _is_voice(movie) or _is_cameo(movie):
+            return
+        pool.append(
+            (
+                -votes,
+                -float(movie.get("popularity") or 0),
+                title,
+                0 if order is None else int(order),
+                votes,
+                keys_for(movie, title),
+            )
+        )
+
+    for movie in credits.get("cast", []):
         title = movie.get("title") or movie.get("original_title")
         if title:
-            cast_index[title] = movie
+            offer(movie, title, movie.get("order"))
 
-    # 1. Чем актёр реально известен. Порог отсекает мусорные «Голос. Дети»,
-    #    порядок в титрах и пометка (voice) — озвучки и камео в блокбастерах
-    #    (отзыв 13.11: «Король Лев» Голдберг, «Планета обезьян» Зана).
+    # Сериал в known_for (у актёра-сериального это главная работа) в
+    # movie_credits не лежит — предлагаем его без гейта по титрам.
     for movie in known_for:
         title = movie.get("title") or movie.get("name")
         if not title:
             continue
-        votes = int(movie.get("vote_count") or 0)
-        if votes < KNOWN_FOR_MIN_VOTES:
-            continue
-        meta = cast_index.get(movie.get("id")) or cast_index.get(title) or movie
-        order = meta.get("order")
-        if _is_voice(meta) or (order is not None and int(order) > 8):
-            continue
-        if push(meta, title, -1 if order is None else int(order), votes):
-            break
+        meta = cast_index.get(("id", movie.get("id"))) or cast_index.get(("title", title))
+        offer(meta or movie, title, (meta or {}).get("order"))
 
-    def collect(movies, default_order: int, multiplier: float):
-        result = []
-        for movie in movies:
-            title = (
-                movie.get("title")
-                or movie.get("original_title")
-                or movie.get("name")
-                or movie.get("original_name")
-            )
+    pool.sort()
+    for _, _, title, order, votes, keys in pool:
+        if len(picked) >= limit:
+            break
+        if keys & used:
+            continue
+        used.update(keys)
+        picked.append((title, order, votes))
+
+    if len(picked) < limit:
+        crew = sorted(
+            (
+                movie
+                for movie in credits.get("crew", [])
+                if movie.get("job") == "Director"
+                and int(movie.get("vote_count") or 0) >= KNOWN_FOR_MIN_VOTES
+            ),
+            key=lambda movie: int(movie.get("vote_count") or 0),
+            reverse=True,
+        )
+        for movie in crew:
+            title = movie.get("title") or movie.get("original_title")
             if not title:
                 continue
-            votes = int(movie.get("vote_count") or 0)
-            raw_order = movie.get("order")
-            order = default_order if raw_order is None else int(raw_order)
-            popularity = float(movie.get("popularity") or 0)
-            if votes < 100 or order > 8 or _is_voice(movie):
-                continue
-            score = (9 - min(order, 8)) * (math.log10(votes + 10) ** 2) * (
-                1 + popularity / 5000
-            )
-            result.append(
-                (score * multiplier, title, order, votes, keys_for(movie, title))
-            )
-        result.sort(key=lambda item: item[0], reverse=True)
-        return result
-
-    def take(scored) -> None:
-        for _, title, order, votes, keys in scored:
-            if keys & used or title in {item[0] for item in picked}:
+            keys = keys_for(movie, title)
+            if keys & used:
                 continue
             used.update(keys)
-            picked.append((title, order, votes))
+            picked.append((title, 0, int(movie.get("vote_count") or 0)))
             if len(picked) >= limit:
-                return
-
-    if len(picked) < limit:
-        take(collect(credits.get("cast", []), 99, 1.0))
-    if len(picked) < limit:
-        directors = [
-            movie for movie in credits.get("crew", []) if movie.get("job") == "Director"
-        ]
-        take(collect(directors, 0, 1.5))
+                break
 
     # 2. ТВ-работы: актёра могут знать в первую очередь по сериалу
     #    («Шестифутовый» Фрэнсис Конрой), а его фильмы — эпизоды.
     if len(picked) < limit:
-        take(collect(credits.get("tv_cast", []), 99, 1.0))
+        shows = sorted(
+            (
+                movie
+                for movie in credits.get("tv_cast", [])
+                if int(movie.get("vote_count") or 0) >= KNOWN_FOR_MIN_VOTES
+                and int(movie.get("order") or 0) <= ROLE_ORDER_LIMIT
+                and not _is_voice(movie)
+                and not _is_cameo(movie)
+            ),
+            key=lambda movie: int(movie.get("vote_count") or 0),
+            reverse=True,
+        )
+        for movie in shows:
+            title = movie.get("name") or movie.get("original_name")
+            if not title:
+                continue
+            keys = keys_for(movie, title)
+            if keys & used:
+                continue
+            used.update(keys)
+            picked.append((title, int(movie.get("order") or 0), int(movie.get("vote_count") or 0)))
+            if len(picked) >= limit:
+                break
 
     # 3. Совсем ничего не нашлось — тогда даже озвучка лучше «Кино»:
     #    берём known_for без порогов.
@@ -233,10 +267,15 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
             title = movie.get("title") or movie.get("name")
             if not title:
                 continue
-            meta = cast_index.get(movie.get("id")) or cast_index.get(title) or movie
-            order = meta.get("order")
-            if push(meta, title, -1 if order is None else int(order), int(movie.get("vote_count") or 0)):
-                break
+            meta = cast_index.get(("id", movie.get("id"))) or cast_index.get(("title", title))
+            movie = meta or movie
+            keys = keys_for(movie, title)
+            if keys & used:
+                continue
+            used.update(keys)
+            order = movie.get("order")
+            picked.append((title, 0 if order is None else int(order), int(movie.get("vote_count") or 0)))
+            break
 
     if not picked:
         LOG.info("Фильмы для %s: нет подходящих, ставлю «Кино»", actor_name)
@@ -526,44 +565,6 @@ def fetch_tmdb_actor(
             default=0,
         )
         fame = fame_score(ru_views, sitelinks, popularity)
-        # ВРЕМЕННАЯ диагностика подбора фильмов (снять после разбора).
-        if fame >= MIN_ACTOR_FAME:
-            by_id = {movie.get("id"): movie for movie in credits["cast"]}
-            LOG.info(
-                "known_for %s: %s",
-                display_name,
-                "; ".join(
-                    "«%s» (votes %s, media %s, order %s, «%s»)"
-                    % (
-                        movie.get("title") or movie.get("name"),
-                        movie.get("vote_count"),
-                        movie.get("media_type"),
-                        (by_id.get(movie.get("id")) or {}).get("order"),
-                        (by_id.get(movie.get("id")) or {}).get("character"),
-                    )
-                    for movie in (person.get("known_for") or [])
-                ),
-            )
-            top = sorted(
-                credits["cast"],
-                key=lambda movie: int(movie.get("vote_count") or 0),
-                reverse=True,
-            )[:12]
-            LOG.info(
-                "top_credits %s: %s",
-                display_name,
-                "; ".join(
-                    "«%s» (votes %s, order %s, rating %s, «%s»)"
-                    % (
-                        movie.get("title"),
-                        movie.get("vote_count"),
-                        movie.get("order"),
-                        movie.get("vote_average"),
-                        movie.get("character"),
-                    )
-                    for movie in top
-                ),
-            )
         movies = pick_films(
             credits,
             person.get("known_for") or [],

@@ -55,7 +55,7 @@ class NamesTest(unittest.TestCase):
 
 
 class FilmsTest(unittest.TestCase):
-    def test_known_for_first_and_one_per_franchise(self):
+    def test_famous_first_and_one_per_franchise(self):
         known_for = [
             {"id": 1, "title": "Люди Икс", "vote_count": 9000},
             {"id": 2, "title": "Люди Икс 2", "vote_count": 8000},
@@ -67,6 +67,37 @@ class FilmsTest(unittest.TestCase):
         ]}
         self.assertEqual(people.pick_films(credits, known_for, "Ребекка Ромейн"),
                          "«Люди Икс», «Роковая женщина»")
+
+    def test_famous_film_beats_billing(self):
+        # Оуэн Уилсон, 18.11: по billing order вторым шёл «Марли и я»
+        # (1-я строка титров, 4929 оценок) вместо «Армагеддона» и «Чуда».
+        credits = {"cast": [
+            {"id": 1, "title": "Марли и я", "vote_count": 4929, "order": 0},
+            {"id": 2, "title": "Армагеддон", "vote_count": 8975, "order": 7},
+            {"id": 3, "title": "Чудо", "vote_count": 8474, "order": 2},
+            {"id": 4, "title": "Полночь в Париже", "vote_count": 7991, "order": 0},
+        ]}
+        self.assertEqual(
+            people.pick_films(credits, [], "Оуэн Уилсон"), "«Армагеддон», «Чудо»"
+        )
+
+    def test_uncredited_and_far_roles_skipped(self):
+        # «Ночь в Музее» в TMDB числится uncredited и 42-м в титрах,
+        # «Гранд Будапешт» — 16-м: роль есть, но её не видно.
+        credits = {"cast": [
+            {"id": 1, "title": "Ночь в Музее", "vote_count": 11368, "order": 42,
+             "character": "Jedediah Smith (uncredited)"},
+            {"id": 2, "title": "Отель «Гранд Будапешт»", "vote_count": 16764, "order": 16,
+             "character": "M. Chuck"},
+            {"id": 3, "title": "Армагеддон", "vote_count": 8975, "order": 7,
+             "character": "Oscar"},
+        ]}
+        self.assertEqual(people.pick_films(credits, [], "Оуэн Уилсон"), "«Армагеддон»")
+
+    def test_series_from_known_for_is_used(self):
+        # Сериал в known_for не лежит в movie_credits — его берём как есть.
+        known_for = [{"id": 9, "name": "Притворство", "vote_count": 5221, "media_type": "tv"}]
+        self.assertEqual(people.pick_films({"cast": []}, known_for, "X"), "«Притворство»")
 
     def test_minor_roles_and_few_votes_skipped(self):
         credits = {"cast": [
