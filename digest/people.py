@@ -544,6 +544,26 @@ def fetch_tmdb_actor(
                     for movie in (person.get("known_for") or [])
                 ),
             )
+            top = sorted(
+                credits["cast"],
+                key=lambda movie: int(movie.get("vote_count") or 0),
+                reverse=True,
+            )[:12]
+            LOG.info(
+                "top_credits %s: %s",
+                display_name,
+                "; ".join(
+                    "«%s» (votes %s, order %s, rating %s, «%s»)"
+                    % (
+                        movie.get("title"),
+                        movie.get("vote_count"),
+                        movie.get("order"),
+                        movie.get("vote_average"),
+                        movie.get("character"),
+                    )
+                    for movie in top
+                ),
+            )
         movies = pick_films(
             credits,
             person.get("known_for") or [],
