@@ -1890,7 +1890,7 @@
     },
     "pin": "4d5f1249c0ebc16b"
    },
-   "last_full_scan": "2026-11-13T04:22:38+00:00",
+   "last_full_scan": "2026-11-20T17:52:40+00:00",
    "messages": {
     "indexes": {
      "Кино на вечер": [
@@ -2293,24 +2293,6 @@
      "title": null,
      "unsupported": false,
      "url": "https://t.me/vestnikkino/142"
-    },
-    "144": {
-     "album": false,
-     "date": "2025-04-28",
-     "essay_candidate": false,
-     "first_line": "Навигация по рубрикам канала:",
-     "has_text": true,
-     "id": 144,
-     "needs_attention": false,
-     "published_at": "2025-04-28T17:45:22+00:00",
-     "reason": "в навигацию не идёт: служебный пост",
-     "rubric": null,
-     "status": "ignored",
-     "text_hash": "54f291df25617bc0",
-     "text_len": 1054,
-     "title": null,
-     "unsupported": false,
-     "url": "https://t.me/vestnikkino/144"
     },
     "145": {
      "album": true,
@@ -9331,6 +9313,24 @@
      "title": null,
      "unsupported": false,
      "url": "https://t.me/vestnikkino/810"
+    },
+    "811": {
+     "album": false,
+     "date": "2026-11-20",
+     "essay_candidate": false,
+     "first_line": "Кинодень: 20 ноября 2026",
+     "has_text": true,
+     "id": 811,
+     "needs_attention": false,
+     "published_at": "2026-11-20T07:16:00+00:00",
+     "reason": "в навигацию не идёт: кинодень",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "3181e8f76621d4d1",
+     "text_len": 536,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/811"
     },
     "82": {
      "album": false,
