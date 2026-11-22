@@ -87,24 +87,27 @@ class ProductionTriviaTest(unittest.TestCase):
         )
 
 
-def person(name, fame, movie_votes):
+def person(name, fame, role_votes):
     return {
         "id": name,
         "name": name,
         "fame": fame,
-        "max_movie_votes": movie_votes,
+        "top_role_votes": role_votes,
         "is_ru": False,
         "ru_views": 0,
     }
 
 
-# fame и голоса лучшего фильма — из лога запуска 22.11.
+# fame — из лога запуска 22.11, top_role_votes — голоса лучшего фильма ×
+# заметность роли (данные TMDB этого дня).
 DAY_PEOPLE = [
-    person("Скарлетт Йоханссон", 2.98, 40439),
-    person("Мадс Миккельсен", 2.82, 24241),
-    person("Джейми Ли Кёртис", 2.72, 14842),
-    person("Джейми Кэмпбелл Бауэр", 2.68, 21087),
-    person("Марк Руффало", 2.66, 40439),
+    person("Скарлетт Йоханссон", 2.99, 28311),
+    person("Мадс Миккельсен", 2.82, 16971),
+    person("Джейми Ли Кёртис", 2.72, 10393),
+    person("Марк Руффало", 2.67, 40443),
+    # «Гарри Поттер и Дары Смерти» с 91-й строкой титров: фильм знаменитый,
+    # роли нет — 21 090 × 0.25.
+    person("Джейми Кэмпбелл Бауэр", 2.69, 5273),
 ]
 
 
@@ -117,6 +120,16 @@ class BirthdayRankingTest(unittest.TestCase):
             ["Скарлетт Йоханссон", "Мадс Миккельсен", "Марк Руффало", "Джейми Ли Кёртис"],
         )
         self.assertNotIn("Джейми Кэмпбелл Бауэр", names)
+
+    def test_episode_in_a_blockbuster_is_not_film_fame(self):
+        episode = {"fame": 2.6, "top_role_votes": 5273}
+        lead = {"fame": 2.6, "top_role_votes": 14847}
+        self.assertGreater(people.star_score(lead), people.star_score(episode))
+
+    def test_raw_movie_votes_are_enough_without_role_weight(self):
+        self.assertGreater(
+            people.star_score({"fame": 2.6, "max_movie_votes": 40000}), 0
+        )
 
 
 class FilmFranchiseTest(unittest.TestCase):

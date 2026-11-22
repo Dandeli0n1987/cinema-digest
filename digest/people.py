@@ -424,8 +424,19 @@ FILM_FAME_WEIGHT = 0.2
 
 
 def star_score(person: dict) -> float:
-    """Звёздность именинника: fame плюс голоса его самого известного фильма."""
-    votes = max(0, int(person.get("max_movie_votes") or 0))
+    """Звёздность именинника: fame плюс вес его лучшей кинороли.
+
+    Берём `top_role_votes` (голоса фильма × заметность роли), а не максимум
+    голосов среди фильмов: эпизод в блокбастере кинозвездой не делает.
+    """
+    votes = max(
+        0,
+        int(
+            person.get("top_role_votes")
+            if person.get("top_role_votes") is not None
+            else person.get("max_movie_votes") or 0
+        ),
+    )
     return person.get("fame", 0.0) + FILM_FAME_WEIGHT * math.log10(1 + votes)
 
 
@@ -694,6 +705,17 @@ def fetch_tmdb_actor(
             (int(movie.get("vote_count") or 0) for movie in credits["cast"]),
             default=0,
         )
+        # Кино-вес роли: голоса фильма × заметность роли. У Джейми Кэмпбелла
+        # Бауэра «лучший фильм» — «Гарри Поттер и Дары Смерти» с 91-й строкой
+        # титров: 21 090 голосов фильма делали его кинозвездой, которой он не
+        # является, и он обходил Джейми Ли Кёртис.
+        top_role_votes = max(
+            (
+                role_score(int(movie.get("vote_count") or 0), movie.get("order"))
+                for movie in credits["cast"]
+            ),
+            default=0.0,
+        )
         fame = fame_score(ru_views, sitelinks, popularity)
         movies = pick_films(
             credits,
@@ -703,7 +725,7 @@ def fetch_tmdb_actor(
         age = max(0, now_year - birth_year)
         LOG.info(
             "Именинник: %s (id %s), fame=%.2f (ru-wiki %s, языков %s, TMDB %.1f), "
-            "ролей %s голосов, %s %s, фильмы: %s",
+            "ролей %s голосов, кино-вес %.0f, %s %s, фильмы: %s",
             display_name,
             person["id"],
             fame,
@@ -711,6 +733,7 @@ def fetch_tmdb_actor(
             sitelinks,
             popularity,
             max_movie_votes,
+            top_role_votes,
             age,
             age_word(age),
             movies,
@@ -724,6 +747,7 @@ def fetch_tmdb_actor(
             "fame": fame,
             "ru_views": ru_views,
             "max_movie_votes": max_movie_votes,
+            "top_role_votes": int(round(top_role_votes)),
             "sitelinks": sitelinks,
             "is_ru": is_ru,
             "role": person_role(details),
