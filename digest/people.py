@@ -112,6 +112,96 @@ def franchise_key(title: str) -> str:
     return " ".join(words[:2]) or base.lower()
 
 
+# Крупные вселенные называются по-разному, и по названию их не сгруппировать:
+# «Мстители», «Первый мститель: Противостояние», «Железный человек 2» — это один
+# Marvel. 22.11 у Скарлетт Йоханссон в пост шли «Мстители» и «Первый мститель»
+# (одна франшиза), поэтому у франшиз свой словарь.
+FILM_FRANCHISE_PATTERNS = (
+    (
+        "Marvel",
+        re.compile(
+            r"мстител|марвел|\bmarvel\b|\bmcu\b|железн\w* человек|человек-паук|"
+            r"\bтор\b|\bтор:|доктор стрэндж|чёрная вдова|черная вдова|капитан америка|"
+            r"стражи галактики|дэдпул|шан-чи|капитан марвел|человек-муравей|"
+            r"соколин\w* глаз|вечные\b|муравей и оса|легенды студии marvel",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "DC",
+        re.compile(
+            r"бэтмен|супермен|аквамен|чудо-женщин|флэш|отряд самоубийц|шазам|"
+            r"зелён\w* фонар|зелен\w* фонар|джокер|чёрный адамов|мир дикого запада dc",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Звёздные войны",
+        re.compile(
+            r"звёздн\w* войн|звездн\w* войн|изгой-один|хан соло|мандалор|скайуокер|"
+            r"пробуждение силы|последн\w* джедай|ситх",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Гарри Поттер",
+        re.compile(r"гарри поттер|фантастическ\w* твари|хогвартс|дары смерти", re.IGNORECASE),
+    ),
+    ("Хэллоуин", re.compile(r"хэллоуин", re.IGNORECASE)),
+    ("Сумерки", re.compile(r"сумерк", re.IGNORECASE)),
+    ("Форсаж", re.compile(r"форсаж|fast & furious", re.IGNORECASE)),
+    ("Дюна", re.compile(r"\bдюн[аеуы]\b", re.IGNORECASE)),
+    ("Аватар", re.compile(r"\bаватар\b", re.IGNORECASE)),
+    ("Голодные игры", re.compile(r"голодн\w* игр", re.IGNORECASE)),
+    ("Властелин колец", re.compile(r"властелин\w* колец|хоббит", re.IGNORECASE)),
+    ("Матрица", re.compile(r"\bматриц", re.IGNORECASE)),
+    ("Терминатор", re.compile(r"терминатор", re.IGNORECASE)),
+    ("Бонд", re.compile(r"\bбонд\w*|\b007\b|казино рояль|скайфолл|спектр\b|не время умирать", re.IGNORECASE)),
+    ("Пираты Карибского моря", re.compile(r"пират\w* карибск", re.IGNORECASE)),
+    ("Миссия невыполнима", re.compile(r"миссия невыполнима", re.IGNORECASE)),
+    ("Индиана Джонс", re.compile(r"индиан\w* джонс", re.IGNORECASE)),
+    ("Джон Уик", re.compile(r"джон уик", re.IGNORECASE)),
+)
+
+
+def film_franchise(title: str) -> str | None:
+    """Франшиза фильма по названию: «Мстители» и «Первый мститель» — Marvel."""
+    for name, pattern in FILM_FRANCHISE_PATTERNS:
+        if pattern.search(title or ""):
+            return name
+    return None
+
+
+# Заметность роли по месту в титрах TMDB (0 — главная роль). 22.11 у Мадса
+# Миккельсена в пост шли «Доктор Стрэндж» (4-я строка) и «Изгой-один» (9-я):
+# фильмы знаменитые, а роли — второстепенные злодеи. «007: Казино Рояль»
+# (2-я строка, Ле Шиффр) — как раз та роль, по которой его знают.
+ROLE_ORDER_BIG = 2
+ROLE_ORDER_MIDDLE = 5
+ROLE_ORDER_SMALL = 8
+ROLE_WEIGHT_BIG = 1.0
+ROLE_WEIGHT_MIDDLE = 0.7
+ROLE_WEIGHT_SMALL = 0.45
+ROLE_WEIGHT_EPISODE = 0.25
+
+
+def role_weight(order) -> float:
+    """Вес роли по месту в титрах: главная, заметная, эпизод."""
+    order = 0 if order is None else int(order)
+    if order <= ROLE_ORDER_BIG:
+        return ROLE_WEIGHT_BIG
+    if order <= ROLE_ORDER_MIDDLE:
+        return ROLE_WEIGHT_MIDDLE
+    if order <= ROLE_ORDER_SMALL:
+        return ROLE_WEIGHT_SMALL
+    return ROLE_WEIGHT_EPISODE
+
+
+def role_score(votes: int, order) -> float:
+    """Знаменитость фильма × заметность роли."""
+    return int(votes) * role_weight(order)
+
+
 # Озвучка в TMDB помечается в character как «Имя (voice)» или «Имя (голос)».
 # Голосовые роли в блокбастерах («Король Лев», «Планета обезьян») набирают
 # огромную popularity, но подбора актёра по ним не описывают.
@@ -149,6 +239,9 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         # В реальном ответе TMDB у movie_credits нет belongs_to_collection,
         # поэтому франшизу определяем ещё и по названию.
         keys = {f"franchise:{franchise_key(title)}"}
+        brand = film_franchise(title)
+        if brand:
+            keys.add(f"brand:{brand}")
         collection = (movie.get("belongs_to_collection") or {}).get("id")
         if collection:
             keys.add(f"collection:{collection}")
@@ -202,13 +295,31 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         offer(meta or movie, title, (meta or {}).get("order"))
 
     pool.sort()
-    for _, _, title, order, votes, keys in pool:
-        if len(picked) >= limit:
+    picked: list[tuple[str, int, int]] = []
+    used: set = set()
+
+    if pool:
+        # Первый фильм — самый знаменитый: решение автора 18.11 «знаменитость
+        # фильма важнее роли» (у Оуэна Уилсона «Армагеддон» семистрочным
+        # эпизодом важнее «Полночи в Париже» с главной ролью).
+        first = pool[0]
+        used.update(first[5])
+        picked.append((first[2], first[3], first[4]))
+
+    while len(picked) < limit:
+        # Второй фильм — самая заметная роль среди знаменитых: 22.11 у Мадса
+        # Миккельсена «Изгой-один» (9-я строка титров, 17 004 голосов)
+        # проиграл «007: Казино Рояль» (2-я строка, 12 260) — известность
+        # фильма умножается на заметность роли, а не заменяет её.
+        candidates = [entry for entry in pool if not (entry[5] & used)]
+        if not candidates:
             break
-        if keys & used:
-            continue
-        used.update(keys)
-        picked.append((title, order, votes))
+        candidates.sort(
+            key=lambda entry: (-role_score(entry[4], entry[3]), entry[0], entry[1])
+        )
+        entry = candidates[0]
+        used.update(entry[5])
+        picked.append((entry[2], entry[3], entry[4]))
 
     if len(picked) < limit:
         crew = sorted(
@@ -302,6 +413,25 @@ def fame_score(ru_views: int, sitelinks: int, popularity: float) -> float:
         + w_links * math.log10(1 + max(0, int(sitelinks)))
         + w_pop * math.log10(1 + max(0.0, float(popularity)))
     )
+
+
+# Кинозвёздность к fame: масса лучшего фильма. 22.11 Марк Руффало (fame 2.66,
+# «Мстители» 40 443 голосов) проиграл Джейми Кэмпбеллу Бауэру (2.68, «Очень
+# странные дела» 21 087) и в четвёрку именинников не попал — хотя читатель
+# ждал Халка, а не актёра сериала. fame считается по ru-wiki и TMDB, кино
+# в нём не учтено вовсе.
+FILM_FAME_WEIGHT = 0.2
+
+
+def star_score(person: dict) -> float:
+    """Звёздность именинника: fame плюс голоса его самого известного фильма."""
+    votes = max(0, int(person.get("max_movie_votes") or 0))
+    return person.get("fame", 0.0) + FILM_FAME_WEIGHT * math.log10(1 + votes)
+
+
+def rank_by_star(people: list[dict]) -> list[dict]:
+    """Топ именинников: кино важнее просмотров ru-wiki."""
+    return sorted(people, key=star_score, reverse=True)
 
 
 def ruwiki_title_from_url(url: str) -> str | None:
@@ -908,7 +1038,7 @@ def apply_ru_quota(
         LOG.info("Квота РФ: добавлен %s (fame %.2f)", person["name"], person["fame"])
 
     if changed:
-        final.sort(key=lambda person: person["fame"], reverse=True)
+        final.sort(key=star_score, reverse=True)
 
     if have_ru < quota:
         best_ru = max(
@@ -1053,7 +1183,7 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
                 people.append(person)
 
     by_id = {person["id"]: person for person in people}
-    ranked = sorted(by_id.values(), key=lambda person: person["fame"], reverse=True)
+    ranked = rank_by_star(list(by_id.values()))
 
     ranked, weak_ru = split_weak_ru(ranked, cfg.ru_quota_min_fame)
     if weak_ru:
@@ -1085,9 +1215,10 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
     final = kept
 
     LOG.info(
-        "Топ по fame: %s",
+        "Топ по звёздности: %s",
         "; ".join(
-            f"{person['name']} — {person['fame']:.2f}"
+            f"{person['name']} — {star_score(person):.2f}"
+            f" (fame {person['fame']:.2f}, фильм {person.get('max_movie_votes', 0)})"
             + (" [РФ]" if person.get("is_ru") else "")
             for person in final
         )

@@ -24,6 +24,7 @@ from .constants import (
 )
 from .filters import (
     CINEMA_TOPIC_RE,
+    game_news_reason,
     low_value_news_reason,
     stop_word_reason,
 )
@@ -274,6 +275,12 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             LOG.info("Пропуск новости [@%s] (%s): %s", username, low_value, text[:80])
             continue
 
+        game = game_news_reason(text)
+        if game:
+            stats["не про кино"] += 1
+            LOG.info("Пропуск новости [@%s] (%s): %s", username, game, text[:80])
+            continue
+
         if not CINEMA_TOPIC_RE.search(text):
             stats["не про кино"] += 1
             LOG.info("Пропуск новости [@%s] (не про кино): %s", username, text[:80])
@@ -479,6 +486,12 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
         if low_value:
             stats["стоп-слово"] += 1
             LOG.info("Пропуск новости RSS %s (%s): %s", name, low_value, text[:80])
+            continue
+
+        game = game_news_reason(text)
+        if game:
+            stats["не про кино"] += 1
+            LOG.info("Пропуск новости RSS %s (%s): %s", name, game, text[:80])
             continue
 
         if not CINEMA_TOPIC_RE.search(text):
