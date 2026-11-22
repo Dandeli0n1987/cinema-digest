@@ -59,10 +59,62 @@ CHANNEL_SIGNATURE_RE = re.compile(
 )
 
 
+# Эмодзи — украшение поста канала, а не новость. 21.11 новость, присланную
+# боту с «⚡️», бот перенёс в пост вместе со значком: «⚡️Маколей Калкин
+# сыграет…». Эмодзи не сохраняются ни в тексте новости, ни в посте, ни в
+# state/архиве, поэтому вычищаются на входе (`clean_news_text`) и в сборке
+# поста (`compose.build_digest`).
+EMOJI_RE = re.compile(
+    "["
+    "\U0001F000-\U0001FAFF"  # эмоции, пиктограммы, флаги, транспорт, символы
+    "\U00002600-\U000027BF"  # ⚡ ☀ ✅ ❌ и дингбаты
+    "\U00002B00-\U00002BFF"  # ⭐ ⬛ и стрелки-эмодзи
+    "\U0000FE00-\U0000FE0F"  # селекторы начертания: «⚡️» — это U+26A1 + U+FE0F
+    "\U0000200D"             # невидимый клей составных эмодзи
+    "\U000020E3"             # кнопка с цифрой (1️⃣)
+    "]"
+)
+
+
+def strip_emoji(value: str) -> str:
+    """Убирает эмодзи и не оставляет после них лишних пробелов."""
+    text = EMOJI_RE.sub("", value)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([.,;:!?…)])", r"\1", text)
+    return text.strip()
+
+
 def strip_tags(value: str) -> str:
     value = re.sub(r"<br\s*/?>", " ", value, flags=re.IGNORECASE)
     value = re.sub(r"<[^>]+>", "", value)
     return re.sub(r"\s+", " ", html.unescape(value)).strip()
+
+
+def clean_news_text(value: str) -> str:
+    """Текст поста канала, ленты или сообщения боту: без разметки, подписи
+    канала и эмодзи.
+
+    Порядок важен: подпись канала держится на значке «📰», поэтому
+    `strip_channel_signature` идёт раньше `strip_emoji` — иначе значок
+    исчезает, а подпись остаётся в тексте новости.
+    """
+    return strip_emoji(strip_channel_signature(strip_tags(value)))
+
+
+def truncate_news(value: str, limit: int) -> str:
+    """Обрезает длинную новость по границе слова, а не на полуслове.
+
+    21.11 новость от бота сохранялась как «…Обиженный из-за нех»: обрезка
+    ровно по 300 символам рубила слово. Многоточие показывает, что текст
+    не дописан.
+    """
+    text = re.sub(r"\s+", " ", value).strip()
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    if cut < limit // 2:
+        cut = limit
+    return text[:cut].rstrip(" ,;:-—") + "…"
 
 
 def clean_words(text: str) -> set[str]:

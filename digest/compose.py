@@ -43,6 +43,7 @@ from .text import (
     quote_key,
     stem_token,
     sentence_ends,
+    strip_emoji,
     trim_url_punctuation,
     visible_length,
     without_urls,
@@ -70,6 +71,19 @@ NEWS_MIN_BUDGETS = {
     "обычная": 110,
     "кастинг/мнение": 90,
 }
+
+# Допуск к бюджету строки. 21.11 модель написала 114 символов при бюджете
+# 110 — проверка отбросила строку целиком, запасной вариант взял первое
+# предложение источника, и из новости про «Один дома» пропало «фильм на
+# ранней стадии разработки». Бюджет — ориентир для модели; небольшой перебор
+# дешевле потерянного факта (общий лимит поста проверяется отдельно).
+NEWS_BUDGET_SLACK_RATIO = 0.1
+NEWS_BUDGET_SLACK_MIN = 12
+
+
+def budget_slack(budget: int) -> int:
+    """Насколько строке можно перебрать бюджет без отбраковки."""
+    return max(NEWS_BUDGET_SLACK_MIN, int(round(budget * NEWS_BUDGET_SLACK_RATIO)))
 
 
 @dataclass(frozen=True)
@@ -407,7 +421,10 @@ def build_digest(now: dt.datetime, news_lines, celebrities, premieres=None) -> s
 
     if news_lines:
         lines.append("— Новостной дайджест:")
-        lines.extend(f"• <b>{line}</b>" for line in news_lines)
+        # Эмодзи из источника — украшение канала, не новость: 21.11 в пост
+        # ушло «⚡️Маколей Калкин сыграет…». Шапка и подпись ниже собираются
+        # кодом, их значки (🗓, 📰) остаются.
+        lines.extend(f"• <b>{strip_emoji(line)}</b>" for line in news_lines)
         lines.append("")
 
     if premieres:
@@ -568,6 +585,7 @@ def check_news_sentence(
     source: str,
     max_chars: int = MAX_NEWS_SENTENCE_CHARS,
     max_sentences: int = 2,
+    slack: int = 0,
 ) -> tuple[str | None, list[str]]:
     """Проверяет пересказ одной новости и превращает его в безопасный HTML.
 
@@ -575,6 +593,9 @@ def check_news_sentence(
     в конце (ответ оборвался), длиннее лимита, ссылка не из источника,
     число, которого нет в источнике (подменённый год, сумма, номер части).
     `max_chars` — бюджет конкретной новости; по умолчанию общий лимит.
+    `slack` — допуск поверх бюджета: бюджет это ориентир для модели, а не
+    повод выбросить готовую строку (114 символов при бюджете 110 отправили
+    её в запасной вариант, и новость потеряла главный факт).
     """
     problems: list[str] = []
     text = raw.strip().lstrip("•*-–— ").strip()
@@ -642,7 +663,7 @@ def check_news_sentence(
         problems.append("пустая строка")
     visible = re.sub(r"\x00(\d+)\x00", "", text)
     visible_full = visible + "".join(re.sub(r"<[^>]+>", "", link) for link in links)
-    if len(visible_full) > max_chars:
+    if len(visible_full) > max_chars + slack:
         problems.append(f"длинно ({len(visible_full)} > {max_chars})")
     if not re.search(r"[.!?…][»\")]*\s*$", text.strip()):
         problems.append("нет точки в конце — ответ оборван")
@@ -737,6 +758,7 @@ def parse_llm_news_lenient(
             source,
             max_chars=budget,
             max_sentences=NEWS_MAX_SENTENCES.get(kind, 2),
+            slack=budget_slack(budget),
         )
         if line_problems:
             problems.append(f"новость {number}: " + "; ".join(line_problems))

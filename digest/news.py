@@ -49,15 +49,20 @@ from .ranking import (
     theme_for_cluster,
 )
 from .text import (
+    clean_news_text,
     duplicate_reason,
     repeat_reason,
-    strip_channel_signature,
     strip_tags,
+    truncate_news,
 )
 
 
 # Пермалинк поста в веб-превью канала: `data-post="канал/номер"`.
 POST_PERMALINK_RE = re.compile(r'data-post="([A-Za-z0-9_]+/\d+)"')
+
+# Сколько символов присланной боту новости хранить. Режется по границе
+# слова: 21.11 текст обрывался на «…Обиженный из-за нех».
+MAX_USER_NEWS_CHARS = 300
 
 
 def parse_views(value: str) -> int:
@@ -144,7 +149,7 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
             stats["короткое"] += 1
             continue
 
-        text = strip_tags(text)
+        text = clean_news_text(text)
         reason = duplicate_reason(text, news)
         if reason:
             stats["дубль"] += 1
@@ -158,7 +163,7 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
             len(text),
             text[:100],
         )
-        news.append(text[:300])
+        news.append(truncate_news(text, MAX_USER_NEWS_CHARS))
 
     LOG.info(
         "Личные сообщения: %s | принято %s, чужой чат %s, старое %s, бот %s, "
@@ -248,8 +253,10 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             else f"{m.group(2)} ({m.group(1)})",
             text,
         )
-        text = strip_tags(text)
-        text = strip_channel_signature(text)
+        # Эмодзи канала — украшение поста, а не новость: 21.11 «⚡️Маколей
+        # Калкин сыграет…» ушло в пост со значком. Подпись канала вырезается
+        # до этого: она держится на значке «📰».
+        text = clean_news_text(text)
 
         if len(text) < 40:
             stats["короткое"] += 1
@@ -456,7 +463,7 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
                 text = description
             else:
                 text = f"{text}. {description}"
-        text = strip_channel_signature(text)
+        text = clean_news_text(text)
 
         if len(text) < 30:
             stats["короткое"] += 1
