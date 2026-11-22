@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 import main as m  # noqa: E402
 from digest import state as state_mod  # noqa: E402
+from digest.text import strip_emoji  # noqa: E402
 
 REGRESSION_DIR = ROOT / "tests" / "regression"
 
@@ -35,6 +36,9 @@ def news_key(text: str) -> str:
     # Ссылки не учитываем: бот может вставить в текст ссылку соседнего
     # пересказа, а новость от этого другой не становится.
     text = re.sub(r"\s*\(https?://[^)\s]+\)", "", str(text))
+    # Эмодзи — украшение канала, а не новость: с 21.11 они вычищаются из
+    # текста, эталоны старых снимков записаны вместе с ними.
+    text = strip_emoji(text)
     text = re.sub(r"\s+", " ", text).strip().lower()
     return text[:PREFIX_CHARS]
 
