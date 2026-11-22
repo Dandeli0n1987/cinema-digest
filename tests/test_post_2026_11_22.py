@@ -66,6 +66,23 @@ class GameNewsTest(unittest.TestCase):
             with self.subTest(lead=lead):
                 self.assertIsNone(filters.game_news_reason(lead))
 
+    def test_film_box_office_is_not_a_game(self):
+        """«Голодные игры» — фильм: касса в первый уикенд остаётся новостью."""
+        for lead in (
+            "Новые «Голодные игры» заработали 120 млн долларов в первый уикенд "
+            "в домашнем прокате.",
+            "Мировые сборы фильма «Голодные игры: Рассвет жатвы» достигли 225 млн долларов.",
+        ):
+            with self.subTest(lead=lead):
+                self.assertIsNone(filters.game_news_reason(lead))
+
+    def test_game_sales_money_is_filtered(self):
+        self.assertIsNotNone(
+            filters.game_news_reason(
+                "Выручка игры GTA VI за день составила 3,79 млрд долларов."
+            )
+        )
+
 
 class ProductionTriviaTest(unittest.TestCase):
     def test_where_the_film_will_be_shot_is_trivia(self):
