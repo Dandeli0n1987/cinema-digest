@@ -213,15 +213,19 @@ class FilmChoiceTest(unittest.TestCase):
             "«Доктор Стрэндж», «007: Казино Рояль»",
         )
 
-    def test_least_known_film_is_dropped_first(self):
-        """Первый фильм — самый знаменитый, как решили 18.11 (Оуэн Уилсон)."""
+    def test_episodic_blockbuster_loses_to_a_prominent_role_in_both_slots(self):
+        """23.11: и первый, и второй фильм — по формуле «голоса × роль».
+
+        Раньше первый брался по чистым голосам (решение 18.11 про Оуэна
+        Уилсона), поэтому эпизод в блокбастере снова обгонял главные роли.
+        """
         credits = {"cast": [
             {"id": 1, "title": "Марли и я", "vote_count": 4929, "order": 0},
             {"id": 2, "title": "Армагеддон", "vote_count": 8975, "order": 7},
             {"id": 3, "title": "Чудо", "vote_count": 8474, "order": 2},
             {"id": 4, "title": "Полночь в Париже", "vote_count": 7991, "order": 0},
         ]}
-        self.assertEqual(people.pick_films(credits, [], "Оуэн Уилсон"), "«Армагеддон», «Чудо»")
+        self.assertEqual(people.pick_films(credits, [], "Оуэн Уилсон"), "«Чудо», «Полночь в Париже»")
 
 
 if __name__ == "__main__":

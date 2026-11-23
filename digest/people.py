@@ -16,6 +16,7 @@ from .constants import (
     KNOWN_FOR_MIN_VOTES,
     LOG,
     MIN_ACTORS,
+    MIN_ACTOR_CINEMA_VOTES,
     MIN_ACTOR_FAME,
     MIN_RU_QUOTA_MOVIE_VOTES,
     MIN_POPULARITY,
@@ -202,6 +203,22 @@ def role_score(votes: int, order) -> float:
     return int(votes) * role_weight(order)
 
 
+def best_role_score(credits: dict) -> float:
+    """Кино-вес лучшей роли актёра — по той же формуле, что и выбор фильмов.
+
+    Озвучки и камео не считаются: у Майли Сайрус (23.11) кино-вес иначе
+    набирала голосовая роль, хотя в фильмы такие работы не идут.
+    """
+    return max(
+        (
+            role_score(int(movie.get("vote_count") or 0), movie.get("order"))
+            for movie in (credits.get("cast") or [])
+            if not _is_voice(movie) and not _is_cameo(movie)
+        ),
+        default=0.0,
+    )
+
+
 # Озвучка в TMDB помечается в character как «Имя (voice)» или «Имя (голос)».
 # Голосовые роли в блокбастерах («Король Лев», «Планета обезьян») набирают
 # огромную popularity, но подбора актёра по ним не описывают.
@@ -298,26 +315,17 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
     picked: list[tuple[str, int, int]] = []
     used: set = set()
 
-    if pool:
-        # Первый фильм — самый знаменитый: решение автора 18.11 «знаменитость
-        # фильма важнее роли» (у Оуэна Уилсона «Армагеддон» семистрочным
-        # эпизодом важнее «Полночи в Париже» с главной ролью).
-        first = pool[0]
-        used.update(first[5])
-        picked.append((first[2], first[3], first[4]))
-
+    # Оба фильма — по одной формуле «голоса фильма × заметность роли» (23.11).
+    # До этого первый брался по чистым голосам: у Франко Неро так выходил
+    # «Джон Уик 2» 8-й строкой титров (14 865 голосов) впереди «Джанго»,
+    # а эпизод в блокбастере снова изображал из актёра кинозвезду.
+    by_role = sorted(
+        pool, key=lambda entry: (-role_score(entry[4], entry[3]), entry[0], entry[1])
+    )
     while len(picked) < limit:
-        # Второй фильм — самая заметная роль среди знаменитых: 22.11 у Мадса
-        # Миккельсена «Изгой-один» (9-я строка титров, 17 004 голосов)
-        # проиграл «007: Казино Рояль» (2-я строка, 12 260) — известность
-        # фильма умножается на заметность роли, а не заменяет её.
-        candidates = [entry for entry in pool if not (entry[5] & used)]
-        if not candidates:
+        entry = next((item for item in by_role if not (item[5] & used)), None)
+        if entry is None:
             break
-        candidates.sort(
-            key=lambda entry: (-role_score(entry[4], entry[3]), entry[0], entry[1])
-        )
-        entry = candidates[0]
         used.update(entry[5])
         picked.append((entry[2], entry[3], entry[4]))
 
@@ -709,13 +717,7 @@ def fetch_tmdb_actor(
         # Бауэра «лучший фильм» — «Гарри Поттер и Дары Смерти» с 91-й строкой
         # титров: 21 090 голосов фильма делали его кинозвездой, которой он не
         # является, и он обходил Джейми Ли Кёртис.
-        top_role_votes = max(
-            (
-                role_score(int(movie.get("vote_count") or 0), movie.get("order"))
-                for movie in credits["cast"]
-            ),
-            default=0.0,
-        )
+        top_role_votes = best_role_score(credits)
         fame = fame_score(ru_views, sitelinks, popularity)
         movies = pick_films(
             credits,
@@ -1129,6 +1131,31 @@ def limit_to_known_actors(
     return strong if len(strong) >= min_count else people[:min_count]
 
 
+def limit_to_cinema_actors(
+    people: list[dict],
+    min_votes: int = MIN_ACTOR_CINEMA_VOTES,
+    min_count: int = MIN_ACTORS,
+) -> list[dict]:
+    """Оставляет тех, у кого есть заметная кинороль, а не просто слава.
+
+    Кино-вес роли — голоса фильма × место в титрах. 23.11 так отсеялась
+    Келли Брук (модель, «Пираньи 3D» 4-й строкой): в блоке звёзд кино
+    телеведущей и модельному лицу не место. Если звёзд меньше `min_count`,
+    показываем сколько есть: один сильный именинник лучше четырёх слабых.
+    """
+    if not people:
+        return people
+    strong = [
+        person
+        for person in people
+        if person.get("top_role_votes") is None
+        or int(person.get("top_role_votes") or 0) >= min_votes
+    ]
+    if not strong:
+        return people[:min_count]
+    return strong
+
+
 def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[dict]:
     world: list[dict] = []
     ru: list[dict] = []
@@ -1222,6 +1249,25 @@ def get_birthday_actors(cfg: Config, now: dt.datetime, limit: int = 4) -> list[d
                 for person in weak_ru[:8]
             ),
         )
+
+    # Кино-вес роли: знаменитость в Википедии — ещё не кинозвезда. 23.11 так
+    # отсеялись модель и телеведущая; из оставшихся и набираем блок.
+    without_cinema = [
+        person
+        for person in ranked
+        if person.get("top_role_votes") is not None
+        and int(person.get("top_role_votes") or 0) < MIN_ACTOR_CINEMA_VOTES
+    ]
+    if without_cinema:
+        LOG.info(
+            "Нет заметной кинороли (кино-вес < %s): %s",
+            MIN_ACTOR_CINEMA_VOTES,
+            ", ".join(
+                f"{person['name']} ({person.get('top_role_votes', 0)})"
+                for person in without_cinema[:8]
+            ),
+        )
+    ranked = limit_to_cinema_actors(ranked)
 
     final = ranked[:limit]
     if cfg.ru_quota > 0:
