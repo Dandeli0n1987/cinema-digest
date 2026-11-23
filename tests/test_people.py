@@ -68,9 +68,10 @@ class FilmsTest(unittest.TestCase):
         self.assertEqual(people.pick_films(credits, known_for, "Ребекка Ромейн"),
                          "«Люди Икс», «Роковая женщина»")
 
-    def test_famous_film_beats_billing(self):
-        # Оуэн Уилсон, 18.11: по billing order вторым шёл «Марли и я»
-        # (1-я строка титров, 4929 оценок) вместо «Армагеддона» и «Чуда».
+    def test_prominent_role_beats_film_votes(self):
+        # 23.11: оба фильма выбираются одной формулой «голоса × заметность
+        # роли». У Оуэна Уилсона главные роли («Чудо», «Полночь в Париже»)
+        # важнее эпизода в «Армагеддоне» (7-я строка титров).
         credits = {"cast": [
             {"id": 1, "title": "Марли и я", "vote_count": 4929, "order": 0},
             {"id": 2, "title": "Армагеддон", "vote_count": 8975, "order": 7},
@@ -78,7 +79,7 @@ class FilmsTest(unittest.TestCase):
             {"id": 4, "title": "Полночь в Париже", "vote_count": 7991, "order": 0},
         ]}
         self.assertEqual(
-            people.pick_films(credits, [], "Оуэн Уилсон"), "«Армагеддон», «Чудо»"
+            people.pick_films(credits, [], "Оуэн Уилсон"), "«Чудо», «Полночь в Париже»"
         )
 
     def test_uncredited_and_far_roles_skipped(self):
