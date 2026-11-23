@@ -207,13 +207,18 @@ def best_role_score(credits: dict) -> float:
     """Кино-вес лучшей роли актёра — по той же формуле, что и выбор фильмов.
 
     Озвучки и камео не считаются: у Майли Сайрус (23.11) кино-вес иначе
-    набирала голосовая роль, хотя в фильмы такие работы не идут.
+    набирала голосовая роль, хотя в фильмы такие работы не идут. Роли дальше
+    10-й строки — тоже не в счёт: у Франко Неро так набирался вес камео
+    «Джанго освобождённого» (29 019 голосов, 18-я строка), которого в посту
+    нет, зато есть «Джон Уик 2» восьмой строкой.
     """
     return max(
         (
             role_score(int(movie.get("vote_count") or 0), movie.get("order"))
             for movie in (credits.get("cast") or [])
-            if not _is_voice(movie) and not _is_cameo(movie)
+            if not _is_voice(movie)
+            and not _is_cameo(movie)
+            and int(movie.get("order") or 0) <= ROLE_ORDER_LIMIT
         ),
         default=0.0,
     )

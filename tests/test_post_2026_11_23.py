@@ -124,6 +124,16 @@ class CinemaWeightTest(unittest.TestCase):
         ]}
         self.assertEqual(people.best_role_score(credits), 3432)
 
+    def test_far_cameo_is_not_a_cinema_role(self):
+        """Неро 23.11: камео в «Джанго освобождённом» (18-я строка) — не кино."""
+        credits = {"cast": [
+            {"id": 1, "title": "Джанго освобождённый", "vote_count": 29019, "order": 18,
+             "character": "Amerigo Vessepi"},
+            {"id": 2, "title": "Джон Уик 2", "vote_count": 14865, "order": 8,
+             "character": "Julius"},
+        ]}
+        self.assertAlmostEqual(people.best_role_score(credits), 14865 * 0.45)
+
     def test_model_without_prominent_role_is_dropped(self):
         """Келли Брук 23.11: кино-вес 1752 — модель в блоке звёзд кино не нужна."""
         people_list = [
