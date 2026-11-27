@@ -947,12 +947,18 @@ def select_top_clusters(
     limit: int,
     min_weight: float = 0.0,
     min_count: int = 0,
+    max_trailers: int | None = None,
 ) -> list[dict]:
     """Берёт самые значимые истории с лимитами на канал и франшизу.
 
     Первые `min_count` историй берутся при любом весе, остальные — только
     с весом не ниже `min_weight`: слабая новость «для количества» хуже,
     чем на пункт короче пост.
+
+    `max_trailers` — потолок роликов в подборке. 27.11 пост целиком состоял
+    из трёх трейлеров (Sonnental, «Ландыши», «Каменская. Перезагрузка»):
+    подборка роликов — не дайджест дня. Трейлеры выше порога, поэтому
+    лишний ролик не добирается, даже если он тяжелее обычной новости.
     """
     clusters = sorted(clusters, key=cluster_weight, reverse=True)
     selected: list[dict] = []
@@ -960,6 +966,7 @@ def select_top_clusters(
     used_franchises: set[str] = set()
     used_subjects: set[str] = set()
     used_box_office = False
+    trailers = 0
     below: dict[int, dict] = {}
 
     def good_enough(cluster: dict) -> bool:
@@ -968,7 +975,7 @@ def select_top_clusters(
         return len(selected) < min_count or cluster_weight(cluster) >= min_weight
 
     def try_add(cluster: dict, channel_limit: int | None) -> bool:
-        nonlocal used_box_office
+        nonlocal used_box_office, trailers
         # Ролик без ссылки не выпускаем: смотреть его негде, а «если новость
         # важная — ссылка бы нашлась» (решение автора 18.11). Обычная новость
         # без первоисточника выходит как есть, без ссылки.
@@ -979,6 +986,13 @@ def select_top_clusters(
         ):
             LOG.info("Пропуск ролика без ссылки: %s", cluster["text"][:90])
             return False
+        if max_trailers is not None and is_trailer_lead(cluster["text"]):
+            if trailers >= max_trailers:
+                LOG.info(
+                    "Роликов уже %s (потолок %s): пропуск %s",
+                    trailers, max_trailers, cluster["text"][:90],
+                )
+                return False
         # Лимит на канал нужен, чтобы большой канал не занял все слоты.
         # История, которую подтвердили несколько источников, — не его
         # «монополия», поэтому квоту канала она не тратит.
@@ -1008,6 +1022,8 @@ def select_top_clusters(
             )
             return False
         selected.append(cluster)
+        if is_trailer_lead(cluster["text"]):
+            trailers += 1
         if len(cluster.get("sources", ())) <= 1:
             per_channel[cluster["channel"]] = per_channel.get(cluster["channel"], 0) + 1
         if key:

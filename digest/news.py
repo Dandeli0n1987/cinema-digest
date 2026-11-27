@@ -20,6 +20,7 @@ from .config import (
 from .constants import (
     DEFAULT_CHANNEL_URL,
     LOG,
+    MAX_TRAILERS_PER_POST,
     RSS_RELATIVE_SCORE,
 )
 from .filters import (
@@ -726,7 +727,11 @@ def get_top_channel_news(
         )
 
     selected = select_top_clusters(
-        clusters, limit, min_weight=cfg.min_news_weight, min_count=min_count
+        clusters,
+        limit,
+        min_weight=cfg.min_news_weight,
+        min_count=min_count,
+        max_trailers=MAX_TRAILERS_PER_POST,
     )
 
     for index, cluster in enumerate(selected, 1):

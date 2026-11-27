@@ -245,6 +245,13 @@ PREMIERE_MIN_VOTES = 10
 MAX_PREMIERES = 3
 
 
+# Не больше двух роликов в дневном посте: пост из трёх трейлеров подряд —
+# не дайджест дня, а подборка роликов (27.11: Sonnental, «Ландыши»,
+# «Каменская. Перезагрузка» заняли все три пункта). В недельном выпуске
+# такой же потолок — `weekly.WEEKLY_MAX_TRAILERS`.
+MAX_TRAILERS_PER_POST = 2
+
+
 # Yandex AI Studio (Алиса) — резерв, когда все модели Gemini лежат.
 # OpenAI-совместимый эндпоинт, поэтому формат запроса почти как у Gemini.
 YANDEX_BASE_URL = "https://llm.api.cloud.yandex.net/v1"
