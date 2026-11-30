@@ -1913,7 +1913,8 @@
     "pinned": true
    },
    "notified": [
-    792
+    792,
+    818
    ],
    "posts": {
     "101": {
@@ -9439,6 +9440,24 @@
      "title": null,
      "unsupported": false,
      "url": "https://t.me/vestnikkino/817"
+    },
+    "818": {
+     "album": false,
+     "date": "2026-11-30",
+     "essay_candidate": false,
+     "first_line": "",
+     "has_text": false,
+     "id": 818,
+     "needs_attention": true,
+     "published_at": "2026-11-30T16:09:01+00:00",
+     "reason": "формат поста не читается на t.me/s (новый редактор Telegram)",
+     "rubric": null,
+     "status": "unparsed",
+     "text_hash": "e87008da42257d56",
+     "text_len": 0,
+     "title": null,
+     "unsupported": true,
+     "url": "https://t.me/vestnikkino/818"
     },
     "82": {
      "album": false,
