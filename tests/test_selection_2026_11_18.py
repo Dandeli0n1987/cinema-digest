@@ -296,12 +296,66 @@ class TriviaAndOpinionTest(unittest.TestCase):
             TRAILER_THEME,
         )
 
+    def test_intentions_and_hypothetical_interview_questions_are_opinion(self):
+        for text in (
+            "Режиссер Дени Вильнев намерен снять 26-й фильм про Джеймса Бонда "
+            "в традициях франшизы.",
+            "Студия планирует снять новый фильм о Бонде.",
+            "Себастиана Стэна спросили, выживет ли Баки в «Мстителях».",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(significance_factor(text), MINOR_THEME)
+        self.assertEqual(
+            significance_factor(
+                "Сёстры Вачовски уведомили студию о намерении воспользоваться "
+                "правом вернуть права на «Матрицу»."
+            ),
+            NEUTRAL_THEME,
+        )
+
     def test_world_premiere_is_social(self):
         self.assertEqual(
             social_or_meme_reason(
                 "Ждём обзоры: Хантер Шефер и Мишель Йео на мировой премьере мини-сериала."
             ),
             "светская хроника вместо новости",
+        )
+
+
+class RussianNewsThresholdTest(unittest.TestCase):
+    def cluster(self, text, score):
+        return {
+            "text": text,
+            "score": score,
+            "theme": theme_for_cluster(text, ["source"]),
+            "channel": "source",
+            "sources": ["source"],
+            "posts": [{"text": text, "channel": "source"}],
+        }
+
+    def test_russian_series_trailer_needs_high_hype(self):
+        text = (
+            "Смотрим первый трейлер сериала «Каменская. Перезагрузка» с Юлией "
+            "Хлыниной, который стартует на PREMIER уже 3 декабря "
+            "(https://www.youtube.com/watch?v=abc)."
+        )
+        self.assertEqual(theme_for_cluster(text, ["source"]), NEUTRAL_THEME)
+        self.assertEqual(m.select_top_clusters([self.cluster(text, 1.39)], 1, min_count=1), [])
+        self.assertEqual(
+            m.select_top_clusters([self.cluster(text, 1.4)], 1, min_count=1)[0]["text"],
+            text,
+        )
+
+    def test_non_russian_series_trailer_keeps_regular_theme(self):
+        text = "Первый тизер нового сериала создателей «Тьмы» выйдет на HBO Max."
+        self.assertEqual(theme_for_cluster(text, ["source"]), TRAILER_THEME)
+
+    def test_russian_actor_news_needs_high_hype(self):
+        text = "Российский актёр получил главную роль в фильме."
+        self.assertEqual(m.select_top_clusters([self.cluster(text, 1.39)], 1, min_count=1), [])
+        self.assertEqual(
+            m.select_top_clusters([self.cluster(text, 1.4)], 1, min_count=1)[0]["text"],
+            text,
         )
 
 

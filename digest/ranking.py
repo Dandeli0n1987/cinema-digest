@@ -501,7 +501,10 @@ OPINION_RE = re.compile(
     r"\bвступил\w* за|\bзаступил\w*|\bподдержал\w*|\bпрокомментировал\w*|"
     r"\bраскритиковал\w*|\bвысказал\w*|\bпохвалил\w*|\bответил\w* (?:на|критик|хейтер)|"
     r"\bобвинил\b|\bобвинила\b|\bсчитает\b|\bуверен\w*|\bполагает\b|\bдумает\b|"
-    r"\bнадеется\b|\bхочет\b|\bмечтает\b|\bпросит\b|\b(?:по)?просил\w*|"
+    r"\bнадеется\b|\bхочет\b|\bмечтает\b|"
+    r"\bнамерен(?:а|о|ы)?\s+(?:\w+\s+)?снять\b|"
+    r"\bпланир\w*\s+(?:\w+\s+)?снять\b|\bспросил\w*|"
+    r"\bпросит\b|\b(?:по)?просил\w*|"
     r"\bпризнал(?:ся|ась)\b|\bрассказал\w*|\bпорассуждал\w*|"
     r"\bзаявил\b|\bобъяснил\w*|\bобъясня\w*|\bотреагировал\w*|"
     # Интервью-подача: «поделился эмоциями», «припомнил», «вспомнил».
@@ -514,6 +517,37 @@ OPINION_RE = re.compile(
     r"\bпо (?:его|её|ее|их) (?:словам|мнению)",
     re.IGNORECASE,
 )
+
+
+RUSSIAN_PRODUCTION_RE = re.compile(
+    r"\b(?:российск\w*|отечественн\w*|русск\w*)\s+"
+    r"(?:фильм\w*|сериал\w*|акт[её]р\w*|актрис\w*|режисс[её]р\w*|"
+    r"кинематограф\w*|проект\w*)|"
+    r"\b(?:фильм\w*|сериал\w*|проект\w*)[^.]{0,40}\bиз России\b|"
+    r"\b(?:акт[её]р\w*|актрис\w*|режисс[её]р\w*)[^.]{0,40}\bиз России\b",
+    re.IGNORECASE,
+)
+
+RUSSIAN_SERIES_RE = re.compile(
+    r"\b(?:сериал\w*|сезон\w*|эпизод\w*)\b", re.IGNORECASE
+)
+
+RUSSIAN_PLATFORM_RE = re.compile(
+    r"\b(?:PREMIER|Wink|Start|Kion|Иви|Okko|more\.tv)\b|"
+    r"\b(?:Первый канал|Россия-1|ТНТ|СТС)\b",
+    re.IGNORECASE,
+)
+
+
+def is_russian_news(text: str) -> bool:
+    """Опознаёт российский контент по явной атрибуции или локальной платформе."""
+    if RUSSIAN_PRODUCTION_RE.search(text):
+        return True
+    return bool(
+        is_trailer_lead(text)
+        and RUSSIAN_SERIES_RE.search(text)
+        and RUSSIAN_PLATFORM_RE.search(text)
+    )
 
 
 # Не новость, а справка: возрастной рейтинг, хронометраж, корпоративный
@@ -659,6 +693,9 @@ RUMOR_RE = re.compile(
 
 
 RUMOR_THEME = 0.7
+
+
+RUSSIAN_NEWS_MIN_WEIGHT = 1.4
 
 
 # «Слух подтвердился» — уже факт, а не слух. Но «не подтвердился» — наоборот.
@@ -815,6 +852,8 @@ def theme_for_cluster(text: str, sources, posts=None) -> float:
     делает нейтральным, повторно не понижаем.
     """
     theme = significance_factor(text)
+    if is_russian_news(text):
+        theme = min(theme, NEUTRAL_THEME)
     if not is_rumor(text):
         return theme
     if posts is not None:
@@ -912,6 +951,8 @@ def cluster_weight(cluster: dict) -> float:
     theme = cluster.get("theme")
     if theme is None:
         theme = significance_factor(cluster["text"])
+    if is_russian_news(cluster["text"]):
+        theme = min(theme, NEUTRAL_THEME)
     return cluster["score"] * theme
 
 
@@ -976,6 +1017,16 @@ def select_top_clusters(
 
     def try_add(cluster: dict, channel_limit: int | None) -> bool:
         nonlocal used_box_office, trailers
+        if (
+            is_russian_news(cluster["text"])
+            and cluster_weight(cluster) < RUSSIAN_NEWS_MIN_WEIGHT
+        ):
+            LOG.info(
+                "Российская новость ниже порога хайпа %.1f: %s",
+                RUSSIAN_NEWS_MIN_WEIGHT,
+                cluster["text"][:90],
+            )
+            return False
         # Ролик без ссылки не выпускаем: смотреть его негде, а «если новость
         # важная — ссылка бы нашлась» (решение автора 18.11). Обычная новость
         # без первоисточника выходит как есть, без ссылки.
