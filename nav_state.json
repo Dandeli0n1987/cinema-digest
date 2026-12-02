@@ -9459,6 +9459,24 @@
      "unsupported": true,
      "url": "https://t.me/vestnikkino/818"
     },
+    "819": {
+     "album": false,
+     "date": "2026-12-01",
+     "essay_candidate": false,
+     "first_line": "Кинодень: 1 декабря 2026",
+     "has_text": true,
+     "id": 819,
+     "needs_attention": false,
+     "published_at": "2026-12-01T07:25:01+00:00",
+     "reason": "в навигацию не идёт: кинодень",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "73ef52af276e6913",
+     "text_len": 416,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/819"
+    },
     "82": {
      "album": false,
      "date": "2025-04-13",
@@ -9476,6 +9494,24 @@
      "title": "рассматриваем фильмы серии «Мстители»",
      "unsupported": false,
      "url": "https://t.me/vestnikkino/82"
+    },
+    "820": {
+     "album": false,
+     "date": "2026-12-01",
+     "essay_candidate": false,
+     "first_line": "В возрасте 93 лет скончался легендарный Майкл Кейн.",
+     "has_text": true,
+     "id": 820,
+     "needs_attention": false,
+     "published_at": "2026-12-01T16:57:31+00:00",
+     "reason": "в навигацию не идёт: память",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "7c362cfb519562b5",
+     "text_len": 72,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/820"
     },
     "83": {
      "album": true,
