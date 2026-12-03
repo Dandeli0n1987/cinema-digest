@@ -153,6 +153,22 @@ class FilmsTest(unittest.TestCase):
             "«Шестифутовый под небесами»",
         )
 
+    def test_prominent_tv_shows_compete_with_movies(self):
+        credits = {
+            "cast": [
+                {"id": 1, "title": "Фильм A", "vote_count": 4000, "order": 0},
+                {"id": 2, "title": "Фильм B", "vote_count": 3500, "order": 0},
+            ],
+            "tv_cast": [
+                {"id": 3, "name": "Во все тяжкие", "vote_count": 20000, "order": 0},
+                {"id": 4, "name": "Лучше звоните Солу", "vote_count": 12000, "order": 1},
+            ],
+        }
+        self.assertEqual(
+            people.pick_films(credits, [], "Стивен Бауэр"),
+            "«Во все тяжкие», «Лучше звоните Солу»",
+        )
+
     def test_franchise_key(self):
         self.assertEqual(people.franchise_key("Люди Икс: Апокалипсис"), people.franchise_key("Люди Икс 2"))
         self.assertNotEqual(people.franchise_key("Начало"), people.franchise_key("Титаник"))

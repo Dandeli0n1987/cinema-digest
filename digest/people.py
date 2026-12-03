@@ -307,6 +307,11 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         if title:
             offer(movie, title, movie.get("order"))
 
+    for show in credits.get("tv_cast", []):
+        title = show.get("name") or show.get("original_name")
+        if title:
+            offer(show, title, show.get("order"))
+
     # Сериал в known_for (у актёра-сериального это главная работа) в
     # movie_credits не лежит — предлагаем его без гейта по титрам.
     for movie in known_for:
@@ -357,34 +362,7 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
             if len(picked) >= limit:
                 break
 
-    # 2. ТВ-работы: актёра могут знать в первую очередь по сериалу
-    #    («Шестифутовый» Фрэнсис Конрой), а его фильмы — эпизоды.
-    if len(picked) < limit:
-        shows = sorted(
-            (
-                movie
-                for movie in credits.get("tv_cast", [])
-                if int(movie.get("vote_count") or 0) >= KNOWN_FOR_MIN_VOTES
-                and int(movie.get("order") or 0) <= ROLE_ORDER_LIMIT
-                and not _is_voice(movie)
-                and not _is_cameo(movie)
-            ),
-            key=lambda movie: int(movie.get("vote_count") or 0),
-            reverse=True,
-        )
-        for movie in shows:
-            title = movie.get("name") or movie.get("original_name")
-            if not title:
-                continue
-            keys = keys_for(movie, title)
-            if keys & used:
-                continue
-            used.update(keys)
-            picked.append((title, int(movie.get("order") or 0), int(movie.get("vote_count") or 0)))
-            if len(picked) >= limit:
-                break
-
-    # 3. Совсем ничего не нашлось — тогда даже озвучка лучше «Кино»:
+    # 2. Совсем ничего не нашлось — тогда даже озвучка лучше «Кино»:
     #    берём known_for без порогов.
     if not picked:
         for movie in known_for:
