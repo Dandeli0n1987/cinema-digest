@@ -257,7 +257,7 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
     picked: list[tuple[str, int, int]] = []
     used: set = set()
 
-    def keys_for(movie: dict, title: str) -> set[str]:
+    def keys_for(movie: dict, title: str, media_type: str = "movie") -> set[str]:
         # В реальном ответе TMDB у movie_credits нет belongs_to_collection,
         # поэтому франшизу определяем ещё и по названию.
         keys = {f"franchise:{franchise_key(title)}"}
@@ -268,7 +268,7 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         if collection:
             keys.add(f"collection:{collection}")
         if movie.get("id"):
-            keys.add(f"movie:{movie['id']}")
+            keys.add(f"{media_type}:{movie['id']}")
         return keys
 
     # В known_for нет order, а он нужен для гейта «заметная роль»: подтягиваем
@@ -283,7 +283,7 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
 
     pool: list[tuple] = []
 
-    def offer(movie: dict, title: str, order) -> None:
+    def offer(movie: dict, title: str, order, media_type: str = "movie") -> None:
         votes = int(movie.get("vote_count") or 0)
         if votes < KNOWN_FOR_MIN_VOTES:
             return
@@ -298,7 +298,7 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
                 title,
                 0 if order is None else int(order),
                 votes,
-                keys_for(movie, title),
+                keys_for(movie, title, media_type),
             )
         )
 
@@ -307,10 +307,16 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         if title:
             offer(movie, title, movie.get("order"))
 
+    tv_index: dict = {}
     for show in credits.get("tv_cast", []):
         title = show.get("name") or show.get("original_name")
         if title:
-            offer(show, title, show.get("order"))
+            if show.get("id"):
+                tv_index[("id", show["id"])] = show
+            for name in (show.get("name"), show.get("original_name")):
+                if name:
+                    tv_index[("title", name)] = show
+            offer(show, title, show.get("order"), "tv")
 
     # Сериал в known_for (у актёра-сериального это главная работа) в
     # movie_credits не лежит — предлагаем его без гейта по титрам.
@@ -318,8 +324,10 @@ def pick_films(credits: dict, known_for, actor_name: str, limit: int = 2) -> str
         title = movie.get("title") or movie.get("name")
         if not title:
             continue
-        meta = cast_index.get(("id", movie.get("id"))) or cast_index.get(("title", title))
-        offer(meta or movie, title, (meta or {}).get("order"))
+        media_type = "tv" if movie.get("media_type") == "tv" else "movie"
+        index = tv_index if media_type == "tv" else cast_index
+        meta = index.get(("id", movie.get("id"))) or index.get(("title", title))
+        offer(meta or movie, title, (meta or {}).get("order"), media_type)
 
     pool.sort()
     picked: list[tuple[str, int, int]] = []
