@@ -44,7 +44,8 @@ class StopWordsTest(unittest.TestCase):
     def test_real_news_pass(self):
         for text in (
             "Вышел первый трейлер «Дюны 3» Дени Вильнёва. Вместе с роликом студия показала и постер.",
-            "Умер режиссёр Дэвид Линч. Ему было 78 лет. Коллеги делятся словами памяти о мастере.",
+            "Фильм получил умеренный успех в прокате.",
+            "Погибель героя стала ключевым событием фильма.",
             "Фильм Пола Томаса Андерсона вошёл в основной конкурс Каннского фестиваля.",
             "Сиквел «Гладиатора» собрал в прокате 400 млн долларов. Первый фильм 20 лет назад получил «Оскар».",
             "Netflix запустила рекламную кампанию финального сезона «Очень странных дел».",
@@ -52,6 +53,16 @@ class StopWordsTest(unittest.TestCase):
         ):
             with self.subTest(text=text[:40]):
                 self.assertIsNone(m.stop_word_reason(text))
+
+    def test_death_reports_are_skipped(self):
+        for text in (
+            "Майкл Кейн умер.",
+            "Майкл Кейн скончался.",
+            "Актёр погиб.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNotNone(m.stop_word_reason(text))
+                self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
 
     def test_junk_still_skipped(self):
         for text in (
@@ -282,6 +293,21 @@ class ThemeFeedbackTest(unittest.TestCase):
         # а суд и скандал (мн. ч. «обвинили в») остаются мажором
         self.assertEqual(m.significance_factor("Продюсера обвинили в мошенничестве, против него подан иск."),
                          m.MAJOR_THEME)
+
+    def test_opinion_verbs_cover_common_inflections(self):
+        for text in (
+            "Энни Хэтэуэй оценила провал нового фильма.",
+            "Студия заявила, что сериал отменят.",
+            "Актриса считала увольнение режиссёра ошибкой.",
+            "Актриса полагала, что фильм провалится.",
+            "Актриса думала, что сериал отменят.",
+            "Продюсерша просила не увольнять режиссёра.",
+            "Актриса надеялась, что сериал не провалится.",
+            "Актриса хотела, чтобы сериал отменили.",
+            "Актриса мечтала о сиквеле после провала фильма.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(m.significance_factor(text), m.MINOR_THEME)
 
     def test_caps_heading_is_not_a_fact(self):
         text = "ВОТ И НОВЫЙ ПРОВАЛ: новый трейлер фильма «Дети крови и костей» с новым актёрским составом."
