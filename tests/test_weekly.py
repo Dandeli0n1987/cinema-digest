@@ -171,8 +171,9 @@ class SelectTest(unittest.TestCase):
             "LEGO набор по фильму «Интерстеллар» в разработке.",
         ], [3.0, 2.9, 2.8, 1.5, 1.0])]
         texts = [item["text"] for item in weekly.select_weekly(posts, SUNDAY)]
-        self.assertEqual(len(texts), 4)
+        self.assertEqual(len(texts), 3)
         self.assertNotIn("LEGO набор по фильму «Интерстеллар» в разработке.", texts)
+        self.assertNotIn("Умер режиссёр Анатолий Петров, автор «Зимнего сада».", texts)
 
     def test_first_three_kept_even_if_weak(self):
         posts = [bot_post("2026-11-12", ["Новость «А».", "Новость «Б».", "Новость «В».", "Новость «Г»."],
