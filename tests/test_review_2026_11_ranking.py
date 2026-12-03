@@ -78,6 +78,15 @@ class ThemeRegexTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
 
+    def test_death_reports_are_not_major_events(self):
+        for text in (
+            "Майкл Кейн умер.",
+            "Майкл Кейн скончался.",
+            "Актёр погиб.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(m.significance_factor(text), m.NEUTRAL_THEME)
+
     def test_review_weighs_like_trailer(self):
         self.assertEqual(
             m.significance_factor("Рецензия: провальная игра актёров портит фильм."),
