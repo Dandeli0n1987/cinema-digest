@@ -36,7 +36,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: cinema-digest
+  group: cinema-digest-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
