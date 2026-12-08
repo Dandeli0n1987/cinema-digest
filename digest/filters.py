@@ -85,7 +85,7 @@ FESTIVAL_RE = re.compile(
 INTERVIEW_ROUNDUP_RE = re.compile(r"\bразное из интервью\b", re.IGNORECASE)
 
 
-FACT_MARKER_RE = re.compile(r"(?:^|[\s.,:;])(?:[-—•*]\s+)")
+FACT_MARKER_RE = re.compile(r"(?:^|[\s.,:;])(?:[-—•*]\s+|[▫▪◦·]\s*)")
 
 
 # Посты-подборки («Дайджест трейлеров за неделю», «Итоги месяца») набирают

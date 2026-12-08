@@ -496,11 +496,11 @@ BIG_ANIMATION_RE = re.compile(
 # «Обвинили в …» (мн. ч., суд/скандал) сюда не входит — только «обвинил(а)».
 OPINION_RE = re.compile(
     r"\bвступил\w* за|\bзаступил\w*|\bподдержал\w*|\bпрокомментировал\w*|"
-    r"\bраскритиковал\w*|\bвысказал\w*|\bпохвалил\w*|\bоценил\w*|"
+    r"\bраскритиковал\w*|\bвысказал\w*|\bпохвалил\w*|"
     r"\bответил\w* (?:на|критик|хейтер)|"
-    r"\bобвинил\b|\bобвинила\b|\bсчита\w*|\bуверен\w*|\bполага\w*|"
+    r"\bобвинил\b|\bобвинила\b|\bсчита(?:ю|ешь|ет|ем|ете|ют|л|ла|ло|ли)\b|\bуверен\w*|\bполага\w*|"
     r"\bдума(?:ет|ют|л\w*|ть)\b|"
-    r"\bнаде\w*|\bхоч\w*|\bхот(?:ел\w*|им|ите|еть|еться)|\bмечта\w*|"
+    r"\bнаде(?:ем|ешь|ет|ют|я|ю)\w*|\bхоч\w*|\bхот(?:ел\w*|им|ите|еть|еться)|\bмечта\w*|"
     r"\bнамерен(?:а|о|ы)?\s+(?:\w+\s+)?снять\b|"
     r"\bпланир\w*\s+(?:\w+\s+)?снять\b|\bспросил\w*|"
     r"\bпросит\b|\b(?:по)?просил\w*|"
@@ -517,6 +517,12 @@ OPINION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# «Оценила провал», «оценил подход» — мнение. Но «критики оценили фильм» и
+# «оценили на 87% на Rotten Tomatoes» — рецензия, а она весит как событие
+# (1.4): 03.12 шаблон мнений (issue #14, «оценила») начал глушить и её.
+EVAL_OPINION_RE = re.compile(r"\bоценил(?:а|и)?\b", re.IGNORECASE)
+CRITICS_RE = re.compile(r"\bкритик\w*|\bрецензент\w*", re.IGNORECASE)
+
 
 RUSSIAN_PRODUCTION_RE = re.compile(
     r"\b(?:российск\w*|отечественн\w*|русск\w*)\s+"
@@ -532,7 +538,9 @@ RUSSIAN_SERIES_RE = re.compile(
 )
 
 RUSSIAN_PLATFORM_RE = re.compile(
-    r"\b(?:PREMIER|Wink|Start|Kion|Иви|Okko|more\.tv)\b|"
+    # «Start» — с заглавной: строчное «start» в английском обороте («production
+    # start») делало иностранный сериал-трейлер «российским».
+    r"\b(?:PREMIER|Wink|(?-i:Start)|Kion|Иви|Okko|more\.tv)\b|"
     r"\b(?:Первый канал|Россия-1|ТНТ|СТС)\b",
     re.IGNORECASE,
 )
@@ -801,7 +809,12 @@ def significance_factor(text: str) -> float:
     Опровержение («отрицает, что сериал отменён») — нейтральная новость.
     """
     lead = theme_lead(text)
-    if OPINION_RE.search(lead):
+    if OPINION_RE.search(lead) or (
+        # «Оценил(а) …» — мнение, если это не рецензия: критики оценивают
+        # фильм на свежесть и кассу, и это реакция, а не чьё-то мнение.
+        EVAL_OPINION_RE.search(lead)
+        and not (RECEPTION_RE.search(lead) or CRITICS_RE.search(lead))
+    ):
         return MINOR_THEME
     if TRIVIA_RE.search(lead):
         # Возрастной рейтинг, хронометраж, корпоративный календарь — справка.
