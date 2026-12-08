@@ -9549,6 +9549,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/822"
     },
+    "824": {
+     "album": false,
+     "date": "2026-12-08",
+     "essay_candidate": false,
+     "first_line": "В возрасте 69 лет ушел из жизни автор комиксов Фрэнк Миллер",
+     "has_text": true,
+     "id": 824,
+     "needs_attention": false,
+     "published_at": "2026-12-08T16:59:50+00:00",
+     "reason": "в первой строке нет названия рубрики",
+     "rubric": null,
+     "status": "unparsed",
+     "text_hash": "e9066325c5ffb792",
+     "text_len": 231,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/824"
+    },
     "83": {
      "album": true,
      "date": "2025-04-14",
