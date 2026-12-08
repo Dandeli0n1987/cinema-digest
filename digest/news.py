@@ -102,7 +102,7 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
     highest_update_id = 0
     news: list[str] = []
     stats = {"всего": 0, "чужой чат": 0, "старое": 0, "бот": 0, "не в allowlist": 0,
-             "короткое": 0, "дубль": 0, "принято": 0}
+             "короткое": 0, "дубль": 0, "подборка": 0, "принято": 0}
 
     try:
         response = SESSION.get(
@@ -152,6 +152,14 @@ def get_user_submitted_news(cfg: Config) -> tuple[list[str], int]:
             continue
 
         text = clean_news_text(text)
+        # Присланное боту — тоже новость, а не индульгенция: нарезку списком
+        # («номинанты: ▫ … ▫ …») в пост не тащим, она и так обрывается
+        # на середине (08.12 третьим пунктом ушёл обрезанный список).
+        reason = low_value_news_reason(text)
+        if reason:
+            stats["подборка"] += 1
+            LOG.info("Сообщение пропущено (прислали боту: %s): %s", reason, text[:80])
+            continue
         reason = duplicate_reason(text, news)
         if reason:
             stats["дубль"] += 1
