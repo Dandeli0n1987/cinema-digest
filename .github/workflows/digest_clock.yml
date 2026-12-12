@@ -39,6 +39,9 @@ jobs:
     timeout-minutes: 350
     outputs:
       relay: ${{ steps.plan.outputs.relay }}
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
     steps:
       - name: Скачивание кода
         uses: actions/checkout@v7
@@ -52,6 +55,19 @@ jobs:
           --target "${{ inputs.target || '09:45' }}"
           --max-wait 19200
           --relay-workflow digest_clock.yml
+
+      - name: Алерт при падении
+        if: failure()
+        run: |
+          if [ -z "$TELEGRAM_ADMIN_CHAT_ID" ]; then
+            echo "TELEGRAM_ADMIN_CHAT_ID не задан, алерт пропущен"
+            exit 0
+          fi
+          curl -sS -o /dev/null -X POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_ADMIN_CHAT_ID}" \
+            --data-urlencode "text=❌ Часы дайджеста упали, пост сегодня может не выйти. Лог: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            || true
 
   digest:
     needs: clock

@@ -15,6 +15,7 @@ import datetime as dt
 import io
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,6 +91,46 @@ class DryPlanTest(unittest.TestCase):
             )
         self.assertEqual(code, 0)
         self.assertIn("режим publish", buffer.getvalue())
+
+
+class RelayTest(unittest.TestCase):
+    """Передача хода: без ожидания (max-wait 0) и без сети — dispatch подменён."""
+
+    def run_relay(self, dispatch):
+        buffer = io.StringIO()
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "token", "GITHUB_OUTPUT": ""}
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            with unittest.mock.patch.dict("os.environ", env, clear=False):
+                with unittest.mock.patch.object(digest_clock, "dispatch", dispatch):
+                    code = digest_clock.main(
+                        [
+                            "--now", "2026-12-12T03:00:00",
+                            "--target", "09:45",
+                            "--max-wait", "0",
+                            "--relay-workflow", "digest_clock.yml",
+                        ]
+                    )
+        return code, buffer.getvalue()
+
+    def test_relay_dispatches_the_next_run(self):
+        calls = []
+
+        def fake_dispatch(repo, workflow, ref, token, inputs):
+            calls.append((repo, workflow, ref, inputs))
+            return 204
+
+        code, output = self.run_relay(fake_dispatch)
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [("owner/repo", "digest_clock.yml", "main", {"target": "09:45"})])
+        self.assertIn("передал ход", output)
+
+    def test_broken_relay_publishes_now_instead_of_losing_the_day(self):
+        def broken(*args, **kwargs):
+            raise OSError("нет сети")
+
+        code, output = self.run_relay(broken)
+        self.assertEqual(code, 0)
+        self.assertIn("публикую сейчас", output)
 
 
 if __name__ == "__main__":

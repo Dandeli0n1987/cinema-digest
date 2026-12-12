@@ -133,9 +133,21 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
     workflow = args.relay_workflow or "digest_clock.yml"
     if not repo or not token:
-        print("часы: нет GITHUB_REPOSITORY/GH_TOKEN — relay не отправлен", file=sys.stderr)
-        return 1
-    status = dispatch(repo, workflow, ref, token, {"target": target.strftime("%H:%M")})
+        print(
+            "часы: нет GITHUB_REPOSITORY/GH_TOKEN — relay не отправлен, публикую сейчас",
+            file=sys.stderr,
+        )
+        _write_output(os.environ.get("GITHUB_OUTPUT"), {"relay": "false"})
+        return 0
+    try:
+        status = dispatch(repo, workflow, ref, token, {"target": target.strftime("%H:%M")})
+    except Exception as exc:  # noqa: BLE001 — упавший relay не должен съесть выпуск
+        print(
+            "часы: relay не отправлен (%s) — публикую сейчас, лучше рано, чем никак" % exc,
+            file=sys.stderr,
+        )
+        _write_output(os.environ.get("GITHUB_OUTPUT"), {"relay": "false"})
+        return 0
     print("часы: передал ход %s (%s, HTTP %s)" % (workflow, ref, status), flush=True)
     return 0
 
