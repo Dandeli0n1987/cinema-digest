@@ -9567,6 +9567,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/824"
     },
+    "825": {
+     "album": true,
+     "date": "2026-12-11",
+     "essay_candidate": false,
+     "first_line": "Сегодня свой 30-й день рождения отмечает красотка Хейли Стейнфилд",
+     "has_text": true,
+     "id": 825,
+     "needs_attention": false,
+     "published_at": "2026-12-11T09:20:18+00:00",
+     "reason": "в первой строке нет названия рубрики",
+     "rubric": null,
+     "status": "unparsed",
+     "text_hash": "e8d6ca2ec762909d",
+     "text_len": 79,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/825"
+    },
     "83": {
      "album": true,
      "date": "2025-04-14",
