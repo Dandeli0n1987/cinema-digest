@@ -1,17 +1,10 @@
 name: Daily Cinema Digest
 
-# 07:00 UTC = 10:00 МСК. Второй запуск — страховка:
-# если первый потеряется в очереди GitHub, второй подхватит,
-# а state.json не даст опубликовать дайджест дважды.
-# Расписание GitHub на бесплатном тарифе опаздывает на 7–10 часов, поэтому
-# вовремя пост публикует внешний cron через workflow_dispatch, а эти запуски —
-# только запасные (опоздавший запуск видит «уже опубликован» и выходит).
-# «Главное за неделю» запускает только внешний cron (inputs.weekly=true):
-# запасной запуск с опозданием пришёл бы в понедельник ночью.
+# Обычный запуск — из «Digest Clock» (digest_clock.yml): GitHub schedule
+# опаздывает на 7–17 часов, а внешний cron-job.org после 04.12 не присылает
+# workflow_dispatch. Часы ждут окно 09:45 МСК и зовут этот workflow через
+# workflow_call. Ручной запуск — workflow_dispatch (force/dry_run/weekly).
 on:
-  schedule:
-    - cron: '0 7 * * *'
-    - cron: '20 7 * * *'
   workflow_dispatch:
     inputs:
       force:
@@ -30,14 +23,24 @@ on:
         description: 'Вместо дневного дайджеста — «Главное за неделю»'
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      force:
+        type: boolean
+        default: false
+      dry_run:
+        type: boolean
+        default: false
+      rss_urls:
+        type: string
+        default: ''
+      weekly:
+        type: boolean
+        default: false
 
 # write — чтобы сохранять state.json в ветку state.
 permissions:
   contents: write
-
-concurrency:
-  group: cinema-digest-${{ github.event_name }}
-  cancel-in-progress: false
 
 jobs:
   publish_digest:
@@ -56,9 +59,9 @@ jobs:
       YANDEX_MODELS: ${{ vars.YANDEX_MODELS }}
       YANDEX_BASE_URL: ${{ vars.YANDEX_BASE_URL }}
       HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
-      FORCE: ${{ github.event.inputs.force || 'false' }}
-      DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-      WEEKLY: ${{ github.event.inputs.weekly || 'false' }}
+      FORCE: ${{ inputs.force || 'false' }}
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
+      WEEKLY: ${{ inputs.weekly || 'false' }}
       STATE_FILE: state.json
       TZ: Europe/Moscow
       # Необязательные настройки отбора (Settings → Variables → Actions):
@@ -66,7 +69,7 @@ jobs:
       NEWS_MAX_AGE_HOURS: ${{ vars.NEWS_MAX_AGE_HOURS }}
       CHANNEL_URLS: ${{ vars.CHANNEL_URLS }}
       # Ручной запуск может подменить ленты — чтобы проверить новые в dry_run.
-      RSS_URLS: ${{ github.event.inputs.rss_urls || vars.RSS_URLS }}
+      RSS_URLS: ${{ inputs.rss_urls || vars.RSS_URLS }}
       RU_ACTOR_QUOTA: ${{ vars.RU_ACTOR_QUOTA }}
       RU_QUOTA_MIN_FAME: ${{ vars.RU_QUOTA_MIN_FAME }}
       MIN_ACTOR_FAME: ${{ vars.MIN_ACTOR_FAME }}

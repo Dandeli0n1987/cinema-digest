@@ -1,0 +1,64 @@
+name: Digest Clock
+
+# GitHub запускает schedule с опозданием на 7–17 часов, а внешний cron-job.org
+# после 04.12.2026 не присылает workflow_dispatch. Поэтому окно публикации
+# держат «часы»: запуск приходит когда придёт, ждёт 09:45 МСК и зовёт
+# daily_post.yml (workflow_call). Если до окна больше 5 ч 20 мин, часы
+# передают ход следующему запуску себя же (relay) — предел job'а 6 часов.
+on:
+  schedule:
+    # С учётом наблюдаемого опоздания ~17 ч это ~06:40 МСК —
+    # до окна остаётся около трёх часов ожидания.
+    - cron: '24 13 * * *'
+    - cron: '44 13 * * *'
+    # Страховка на случай, если утренние запуски потеряются целиком:
+    # придёт ~14:20 МСК, дайджест выйдет с опозданием (state.json не даёт дубля).
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Время публикации МСК (ЧЧ:ММ); пусто — 09:45'
+        type: string
+        default: ''
+      weekly:
+        description: 'Собрать «Главное за неделю»'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: digest-clock
+  cancel-in-progress: false
+
+jobs:
+  clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    outputs:
+      relay: ${{ steps.plan.outputs.relay }}
+    steps:
+      - name: Скачивание кода
+        uses: actions/checkout@v7
+
+      - name: Ждать окно публикации
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          python3 tools/digest_clock.py
+          --target "${{ inputs.target || '09:45' }}"
+          --max-wait 19200
+          --relay-workflow digest_clock.yml
+
+  digest:
+    needs: clock
+    if: needs.clock.outputs.relay != 'true'
+    uses: ./.github/workflows/daily_post.yml
+    with:
+      force: false
+      dry_run: false
+      weekly: ${{ inputs.weekly || false }}
+    secrets: inherit
