@@ -49,7 +49,7 @@ py -3 -m unittest discover -s tests
 py -3 -m pyflakes main.py nav.py digest tools tests
 ```
 
-Ожидаемо: все тесты прошли (на 17.12.2026 — 546), `OK`, pyflakes молчит (exit 0). Сеть и ключи
+Ожидаемо: все тесты прошли (на 17.12.2026 — 559), `OK`, pyflakes молчит (exit 0). Сеть и ключи
 для тестов не нужны. На `pull_request` и push в `main` те же проверки гоняет
 `.github/workflows/ci.yml`; перед merge он должен быть зелёным.
 

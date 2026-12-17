@@ -1,16 +1,14 @@
 # HANDOFF — где остановились
 
-Обновлено: 17.12.2026 (вечер).
+Обновлено: 17.12.2026.
 
 ## Состояние
 
 - `main` = `be82e29` (часы публикации + алерт при падении; 12.12).
-- **Поверх `main` в рабочем дереве — этапы 0–3 и начало этапа 4 (17.12, ещё не закоммичено):**
-  CI на PR, `digest/policy/` (темы, голоса, фильтры, отбор), разрезанные модули
-  (`links`/`clusters`/`pipeline`/`compose/`/`people/`), режим объяснений
-  (`digest/explain.py`, `tools/explain.py`, `main.py --explain`), адаптеры источников
-  (`digest/sources.py`, `news.SOURCE_FETCHERS`). Поведение отбора не менялось.
-- Тесты: **546**, все зелёные (`py -3 -m unittest discover -s tests`). `pyflakes` чистый
+- **Поверх `main` — локальные коммиты этапов 0–4 (17.12), ещё не запушены:**
+  `81c1b4f` «Рефакторинг: политика правил, модули по швам, объяснение отбора» (этапы 0–3 +
+  адаптеры источников) и следующий коммит — этап 4: рубрики-секции поста, секции `Config`, тесты и docs.
+- Тесты: **559**, все зелёные (`py -3 -m unittest discover -s tests`). `pyflakes` чистый
   (`main.py nav.py digest tools tests`). 14 регрессионных снимков зелёные.
 - Расписание держат «часы» `digest_clock.yml` (окно **09:45 МСК**, `workflow_call` в
   `daily_post.yml`, relay). У `daily_post.yml` своего `schedule` нет; внешний cron не нужен.
@@ -20,8 +18,8 @@
 ## Что сделано (17.12)
 
 - **Этап 0.** `.github/workflows/ci.yml`: `pull_request`, push в `main`, ручной запуск;
-  Python 3.11, pyflakes + `unittest discover`, только чтение, без секретов. `HANDOFF.md`
-  сжат, `RUNBOOK.md`/`AGENTS.md`/`README.md` актуализированы.
+  Python 3.11, pyflakes + `unittest discover`, только чтение, без секретов и публикации.
+  `HANDOFF.md` сжат, `RUNBOOK.md`/`AGENTS.md`/`README.md` актуализированы.
 - **Этап 1 — политика в `digest/policy/`.**
   - `themes.py`: 17 базовых правил темы, поправки (`cap.russian`, `cap.rumor`, `cap.reprint`,
     `cap.box_office_daily`, `cap.repeat_trailer`), `week_rating` (`weekly.critics`); `RuleHit`,
@@ -35,55 +33,58 @@
   - Сверка со старым кодом из git: темы — 1215 строк / 0 расхождений; фильтры — 1217 строк /
     0 расхождений; отбор — 120 случайных наборов кластеров / 0 расхождений.
 - **Этап 2 — модули разрезаны (поведение и старые имена сохранены).**
-  - `digest/ranking.py` (606) → `digest/links.py` (180: ссылки) + `digest/clusters.py`
-    (кластеры, представитель, вес, `selection_profile`, `select_top_clusters`,
-    `selection_report`) + фасад `ranking.py` (104).
-  - `main.py` (448) → CLI на 72 строки; сценарий дня и недели — `digest/pipeline.py`
+  - `digest/ranking.py` → `digest/links.py` (ссылки) + `digest/clusters.py` (кластеры,
+    представитель, вес, `selection_profile`, `select_top_clusters`, `selection_report`) +
+    фасад `ranking.py` (реэкспорт).
+  - `main.py` → CLI (~78 строк); сценарий дня и недели — `digest/pipeline.py`
     (`run_daily`, `run_weekly`).
-  - `digest/compose.py` (1104) → пакет `digest/compose/`: `texts`, `budget`, `links`, `render`,
-    `prompt`, `validate`, `llm`, `__init__` (`generate_digest_text` + реэкспорт всех 84 имён).
-  - `digest/people.py` (1288) → пакет `digest/people/`: `display`, `films`, `tmdb`,
-    `candidates`, `select`, `__init__` (87 экспортов).
+  - `digest/compose.py` → пакет `digest/compose/`: `sections`, `render`, `texts`, `budget`,
+    `links`, `prompt`, `validate`, `llm`, `__init__` (`generate_digest_text` + реэкспорт всех 84 имён).
+  - `digest/people.py` → пакет `digest/people/`: `display`, `films`, `tmdb`, `candidates`,
+    `select`, `__init__` (87 экспортов).
   - Тесты подменяют функции в подмодулях, где они вызываются: `digest.compose.llm.post_request`
     / `.time.sleep`, `digest.people.tmdb.get_json`, `digest.people.select.*`. Старые точки входа
     (`digest.compose.call_gemini`, `digest.people.get_birthday_actors`, `main.<имя>`) работают.
 - **Этап 3 — объяснения.**
-  - `digest/explain.py`: `theme_record` (тема + `hits` with `before/after`), `filter_record`,
+  - `digest/explain.py`: `theme_record` (тема + `hits` с `before/after`), `filter_record`,
     `explain_text`, `build_report`, `write_report`.
   - `tools/explain.py`: офлайн-разбор текста без сети и ключей (`--weekly`, `--json`, stdin).
   - `main.py --explain` / `EXPLAIN=true`: dry-run + `explain-<дата>.json` (`EXPLAIN_PATH`),
     по каждому кандидату: `text`, `channel`, `weight`, `theme`, `theme_rules`, `selected`,
     `rule`, `reason`; не рассмотренные из-за лимита — `select.limit_full`.
+- **Этап 4 — источники, рубрики-секции, секции конфига.**
+  - `digest/sources.py`: `Source(kind, url, label)`, `build_sources(cfg)`, `channel_label`,
+    `rss_label`; в `news.py` — реестр `SOURCE_FETCHERS` (`channel`, `rss`), `get_top_channel_news`
+    грузит источники через реестр. Новый вид источника = загрузчик `fetch_x(cfg, url, now_utc,
+    cutoff) -> (posts, stats)` + запись в `SOURCE_FETCHERS`.
+  - `digest/compose/sections.py`: `PostContext`, `PostSection`, `render_header`, `news_section`,
+    `premieres_section`, `celebrities_section`, `footer_section`, реестр `POST_SECTIONS`
+    (news → premieres → celebrities → footer). `render.build_digest` только склеивает секции;
+    текст поста совпадает с прежним побайтово. Новая рубрика = функция-секция + запись в
+    `POST_SECTIONS`; `build_digest(..., sections=...)` для тестов/переопределения порядка.
+  - `digest/config.py`: секции `TelegramSection`, `LlmSection`, `SourcesSection`,
+    `ThresholdsSection`, `RuntimeSection`; загрузчики `_load_telegram/_load_llm/_load_sources/
+    _load_thresholds/_load_runtime`; `Config.from_sections(...)`; свойства `cfg.telegram`,
+    `cfg.llm`, `cfg.sources`, `cfg.thresholds`, `cfg.runtime`. Плоские поля `Config` и все
+    env-переменные сохранены без изменений.
   - Тесты: `test_policy.py` (23), `test_policy_filters.py` (6), `test_policy_selection.py` (13),
-    `test_explain.py` (12), `test_ci_workflow.py` (4), `test_sources.py` (5).
-- **Этап 4 — начало.** `digest/sources.py`: `Source(kind, url, label)`, `build_sources(cfg)`,
-  `channel_label`, `rss_label`; в `news.py` — реестр `SOURCE_FETCHERS` (`channel`, `rss`),
-  `get_top_channel_news` грузит источники через реестр. Новый вид источника = загрузчик в
-  формате `fetch_x(cfg, url, now_utc, cutoff) -> (posts, stats)` + запись в `SOURCE_FETCHERS`;
-  конвейер (кластеры, темы, фильтры, отбор) от вида источника не зависит.
+    `test_explain.py` (12), `test_ci_workflow.py` (4), `test_sources.py` (5), `test_sections.py` (7),
+    `test_config_sections.py` (6).
 
 ## Дальше
 
-1. **Закоммитить и провести через правила:** ветка → dry-run `daily_post.yml` на ветке
-   (`{"ref":"<ветка>","inputs":{"dry_run":"true","force":"true"}}`) → push/merge.
-   Проверить, что CI на PR стартует зелёным. Правки только документации можно пушить без dry-run.
-2. **Этап 4, остаток:**
-   - **Рубрики как секции поста:** `compose/render.py` собирает заголовок, новости, именинников,
-     премьеры одним `build_digest`. Выделить секции (`news_section`, `people_section`,
-     `premieres_section`) с общим контрактом (текст + бюджет), чтобы новая рубрика была новым
-     модулем и регистрацией, а не правкой `build_digest`; тексты постов должны совпасть
-     побайтово (регрессионные снимки + тесты `compose`).
-   - **Группировка `Config`:** сейчас плоский dataclass из 26 полей. Разбить на секции
-     (`telegram`, `llm`, `thresholds`, `sources`, `runtime`) с сохранением env-переменных и
-     прежнего доступа `cfg.<поле>` (property-алиасы на время перехода).
-   - **Пороги рядом с правилами:** `MIN_NEWS_WEIGHT`, `MAX_TRAILERS_PER_POST`, `OPINION_MIN_WEIGHT`
-     и т.п. — либо в `policy`, либо в `Config.thresholds`, без дублирования чисел.
-   - **Объяснение до отбора:** сейчас `explain-<дата>.json` содержит кандидатов, дошедших до
-     отбора (кластеры). Отсеянные фильтрами/дублями посты видны только в логах и через
-     `tools/explain.py` по тексту; можно собирать их `FilterHit` в тот же отчёт.
-3. **Идеи после этапа 4:** «теневой» прогон нового правила на последних снимках архива
-   (что изменилось бы в отборе), петля обратной связи по правкам канала (issue #4, шаги 3–4),
-   JSON `run_report.json` на каждый запуск.
+1. **Запушить по правилам проекта:** локальные коммиты готовы. Перед push в `main` — dry-run
+   `daily_post.yml` на отдельной ветке (`{"ref":"<ветка>","inputs":{"dry_run":"true","force":"true"}}`),
+   дождаться `success` и проверить лог; затем merge/push. После push убедиться, что CI на PR/`main`
+   стартует зелёным. Правки только документации можно пушить без dry-run.
+2. **Опциональные улучшения после рефакторинга:**
+   - складывать в `explain-<дата>.json` и посты, отсеянные фильтрами/дублями до кластеризации
+     (сейчас там кандидаты отбора; отсеянные видны в логах и через `tools/explain.py --json`);
+   - «теневой» прогон нового правила на последних снимках архива — что изменилось бы в отборе;
+   - единый `run_report.json` на каждый запуск (сейчас есть `explain-*.json` только с флагом);
+   - петля обратной связи по правкам канала (issue #4, шаги 3–4);
+   - `MAX_TRAILERS_PER_POST` / `DEFAULT_MIN_NEWS_WEIGHT` при желании перенести в `policy` или
+     `ThresholdsSection` (сейчас в `constants.py`, значения не дублируются).
 
 ### Открытые вопросы продукта (ждут решения автора)
 

@@ -1,52 +1,45 @@
-"""Сборка HTML поста: заголовок, новости, именинники, премьеры и локальный fallback."""
+"""Сборка HTML поста: заголовок, секции-рубрики и локальный fallback.
+
+Тексты рубрик живут в `sections.py` (`POST_SECTIONS`); здесь — только
+склейка заголовка, секций с пустой строкой между ними и локальный fallback.
+"""
 
 from __future__ import annotations
 
 import datetime as dt
-import html
-from ..constants import MONTHS_RU, NEWS_MAX_SENTENCES
-from ..people import age_label, name_with_role
-from ..text import strip_emoji
+
+from ..constants import NEWS_MAX_SENTENCES
 from .links import ensure_news_link, fallback_news_sentence, report_link_gaps
+from .sections import POST_SECTIONS, PostContext, PostSection, render_header
 from .texts import news_kind, shorten_news_text
 
 
-def build_digest(now: dt.datetime, news_lines, celebrities, premieres=None) -> str:
+def build_digest(
+    now: dt.datetime,
+    news_lines,
+    celebrities,
+    premieres=None,
+    sections: tuple[PostSection, ...] | None = None,
+) -> str:
     """Собирает пост целиком. Новости — уже готовый HTML одного-двух предложений.
 
     Именинники, премьеры, заголовок и подпись собираются кодом: модели
     незачем их переписывать, а переврать имя или возраст она может.
+    Порядок и состав рубрик — `sections.POST_SECTIONS`; свой набор секций
+    можно передать параметром `sections` (например, в тесте новой рубрики).
     """
-    date_str = f"{now.day} {MONTHS_RU[now.month]} {now.year}"
-    lines = [f"🗓 Кинодень: {date_str}", ""]
-
-    if news_lines:
-        lines.append("— Новостной дайджест:")
-        # Эмодзи из источника — украшение канала, не новость: 21.11 в пост
-        # ушло «⚡️Маколей Калкин сыграет…». Шапка и подпись ниже собираются
-        # кодом, их значки (🗓, 📰) остаются.
-        lines.extend(f"• <b>{strip_emoji(line)}</b>" for line in news_lines)
-        lines.append("")
-
-    if premieres:
-        lines.append("— Премьеры дня:")
-        lines.extend(
-            f"• {html.escape(item['title'])} — {html.escape(item['kind'])}"
-            for item in premieres
-        )
-        lines.append("")
-
-    if celebrities:
-        lines.append("— Именинники дня:")
-        for person in celebrities:
-            lines.append(
-                f"• <u>{html.escape(name_with_role(person))} "
-                f"(<i>{age_label(person)}</i>)</u> - "
-                f"{html.escape(person['movies'])}"
-            )
-        lines.append("")
-
-    lines.append('📰 <a href="https://t.me/vestnikkino">Киновестник</a>')
+    context = PostContext(
+        now=now,
+        news_lines=list(news_lines or []),
+        celebrities=list(celebrities or []),
+        premieres=list(premieres or []),
+    )
+    lines = [render_header(now)]
+    for section in POST_SECTIONS if sections is None else sections:
+        block = section.render(context)
+        if block:
+            lines.append("")
+            lines.extend(block)
     return "\n".join(lines)
 
 

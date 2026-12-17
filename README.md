@@ -15,7 +15,7 @@
 | Модуль | Что внутри |
 |---|---|
 | `constants.py` | время МСК, источники по умолчанию, адреса API, пороги |
-| `config.py` | `Config` и чтение переменных окружения (и `.env`) |
+| `config.py` | `Config` и чтение переменных окружения (и `.env`); секции `telegram`, `llm`, `sources`, `thresholds`, `runtime` (`cfg.telegram.token` и т.п.) при прежних плоских полях `cfg.tg_token` |
 | `http.py` | сессия `requests` с ретраями, обёртки Telegram Bot API |
 | `text.py` | предложения, слова, ссылки, имена, дубли и повторы прошлого дня |
 | `policy/filters.py` | стоп-слова, реклама, мусорные форматы, игры, «не про кино» — именованные `FilterHit` |
@@ -30,7 +30,7 @@
 | `people/` | именинники: `display.py` (имя/возраст/роль), `films.py` (фильмы, роли, звёздность), `tmdb.py` (карточка TMDB), `candidates.py` (Wikidata/Wikipedia, страницы, дедуп), `select.py` (квоты, пороги, `get_birthday_actors`) |
 | `premieres.py` | премьеры дня из TMDB |
 | `collage.py` | коллаж из фото |
-| `compose/` | сборка поста и переписывание моделью: `texts.py` (тип и обрезка), `budget.py` (бюджет длины), `links.py` (ссылки в строке), `render.py` (HTML/fallback), `prompt.py`, `validate.py`, `llm.py` (Gemini/Yandex), `__init__.py` (`generate_digest_text` и реэкспорт) |
+| `compose/` | сборка поста и переписывание моделью: `sections.py` (рубрики-секции и `POST_SECTIONS`), `render.py` (склейка секций и fallback), `texts.py` (тип и обрезка), `budget.py` (бюджет длины), `links.py` (ссылки в строке), `prompt.py`, `validate.py`, `llm.py` (Gemini/Yandex), `__init__.py` (`generate_digest_text` и реэкспорт) |
 | `pipeline.py` | сценарий дня (`run_daily`) и недели (`run_weekly`): сборка, запись, публикация, архив, здоровье |
 | `explain.py` | машинный след объяснений: `theme_record`, `filter_record`, `explain_text`, `build_report`/`write_report` |
 | `tools/explain.py` | офлайн-разбор текста новости (фильтры + тема + цепочка правил) без сети и ключей |
@@ -106,7 +106,44 @@ channel_limit)` возвращает `None` (взят) или `SelectionRejectio
   `FilterHit`; `policy.selection.SelectionState` → `SelectionRejection` (хранятся в `state.rejections`);
   `clusters.select_top_clusters(..., explain=[...])` и `clusters.selection_report` собирают след.
 
+### Как добавить рубрику в пост
+
+Пост собирается из секций `compose.sections.POST_SECTIONS` в порядке кортежа: `news`
+(`news_section`), `premieres`, `celebrities`, `footer`. Секция — функция
+`render(context: PostContext) -> list[str]`: возвращает HTML-строки рубрики без пустой строки-разделителя
+(её ставит `render.build_digest`) или `[]`, если показывать нечего. `PostContext` содержит `now`,
+`news_lines`, `celebrities`, `premieres`. Новая рубрика = функция-секция (можно отдельным модулем) +
+`PostSection("имя", функция)` в `POST_SECTIONS` в нужном месте. Пустые секции пропускаются, поэтому
+выключенная рубрика не меняет текст поста. Секции без новостей автоматически входят в фиксированную
+часть бюджета поста (`plan_news_budgets` считает её через `build_digest(now, [], celebrities, premieres)`).
+`build_digest(..., sections=(...))` принимает свой порядок секций — так тестируется новая рубрика.
+
+### Как добавить настройку
+
+Настройки окружения читаются по секциям `digest/config.py`: `TelegramSection` (`cfg.telegram`),
+`LlmSection` (`cfg.llm`), `SourcesSection` (`cfg.sources`), `ThresholdsSection` (`cfg.thresholds`),
+`RuntimeSection` (`cfg.runtime`). Загрузчики `_load_telegram`, `_load_llm`, `_load_sources`,
+`_load_thresholds`, `_load_runtime` читают env; `load_config()` собирает `Config.from_sections(...)`.
+Поля `Config` остались плоскими (`cfg.tg_token`, `cfg.min_news_weight`, …) — старый код и тесты
+работают без изменений; новый код может брать значение из секции. Новый порог добавляется в
+`ThresholdsSection` (и при необходимости в `constants` как значение по умолчанию), новый источник —
+в `SourcesSection` (и в `digest/sources.py`).
+
 ## Последние изменения
+
+- **17.12. Этап 4: рубрики-секции, секции конфига, адаптеры источников.**
+  - `digest/compose/sections.py`: `PostContext`, `PostSection`, `news_section`, `premieres_section`,
+    `celebrities_section`, `footer_section`, `render_header`, реестр `POST_SECTIONS`;
+    `render.build_digest` теперь только склеивает секции (текст постов совпадает побайтово).
+    `tests/test_sections.py` (7 тестов): раскладка поста, пропуск пустых рубрик, вставка новой
+    секции через реестр/`sections=`.
+  - `digest/config.py`: `Config` разбит на секции `TelegramSection`, `LlmSection`,
+    `SourcesSection`, `ThresholdsSection`, `RuntimeSection` (`_load_*`, `Config.from_sections`,
+    свойства `cfg.telegram/llm/sources/thresholds/runtime`) при сохранении всех плоских полей и
+    env-переменных. `tests/test_config_sections.py` (6 тестов).
+  - Источники: `digest/sources.py` (`Source`, `build_sources`) + `news.SOURCE_FETCHERS` (сделано
+    в предыдущем коммите).
+  - Всего тестов 559; pyflakes чистый; 14 регрессионных снимков зелёные.
 
 - **17.12. Этапы 2–3: модули разрезаны, добавлен режим объяснений.**
   - `digest/ranking.py` (606 строк) разрезан: ссылки → `digest/links.py` (180), кластеры, вес и
