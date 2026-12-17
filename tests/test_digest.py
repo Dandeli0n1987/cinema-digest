@@ -675,8 +675,8 @@ class GeminiOrderTest(unittest.TestCase):
             return result
 
         cfg = make_cfg(models=("a", "b", "c"))
-        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
-                mock.patch.object(compose_mod.time, "sleep"):
+        with mock.patch.object(compose_mod.llm, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.llm.time, "sleep"):
             text = compose_mod.call_gemini(cfg, "prompt")
         return text, calls
 

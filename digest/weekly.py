@@ -19,12 +19,10 @@ import html
 import re
 
 from .constants import LOG, MONTHS_RU
+from .policy import week_rating
 from .ranking import (
-    TRAILER_THEME,
     is_trailer_lead,
-    significance_factor,
     story_franchise,
-    theme_lead,
 )
 from .text import attach_link, canonical_url, canonical_urls, repeat_reason
 
@@ -43,15 +41,8 @@ WEEKLY_MAX_TRAILERS = 2
 # восстановленных из канала задним числом, источников нет вовсе, и любая
 # такая новость проигрывала бы по формальному признаку. Число источников
 # остаётся в логе — по нему видно, какая история была громкой.
-# Рецензии и оценки критиков — мнение, а не событие. Дневному посту такая
-# новость нужна (1.4, как трейлер), но в недельном итопе «50% на Rotten
-# Tomatoes» проигрывает и роликам, и прокатным вехам. Касса остаётся 1.4:
-# «собрал 100 млн при бюджете 44» — это факт.
-CRITICS_RE = re.compile(
-    r"Rotten Tomatoes|Metacritic|\bIMDb\b|свежест\w*|оценк\w* критик|рецензи\w*",
-    re.IGNORECASE,
-)
-WEEKLY_CRITICS_THEME = 1.2
+# Правило недельной темы (рецензии критиков весят 1.2, касса остаётся 1.4)
+# живёт в digest/policy/themes.py — week_rating и WEEKLY_CRITICS_THEME.
 
 LINK_RE = re.compile(r'<a\s[^>]*href="([^"]+)"[^>]*>(.*?)</a>', re.IGNORECASE | re.DOTALL)
 TAG_RE = re.compile(r"<[^>]+>")
@@ -127,11 +118,11 @@ def week_theme(text: str) -> float:
     Та же тема, что и в дневном отборе, кроме одного случая: рецензии и оценки
     критиков тема считает как трейлер (1.4), а для недели это мнение, а не
     событие. Касса и сборы остаются 1.4 — это факт.
+
+    Само правило — `policy.week_rating` (RuleHit `weekly.critics`); здесь
+    остаётся привычная числовая обёртка для старых вызовов.
     """
-    theme = significance_factor(text)
-    if theme == TRAILER_THEME and CRITICS_RE.search(theme_lead(text)):
-        return WEEKLY_CRITICS_THEME
-    return theme
+    return week_rating(text).theme
 
 
 def week_range(today: dt.date) -> tuple[dt.date, dt.date]:

@@ -8,6 +8,7 @@
 - Тесты: `py -3 -m unittest discover -s tests` (сеть и ключи не нужны).
 - Линт: `py -3 -m pyflakes main.py nav.py digest tools tests`.
 - Сухой прогон: `py -3 main.py --dry-run` (нужны `TELEGRAM_*`, `GEMINI_API_KEY`, `TMDB_API_KEY`).
+- Объяснение отбора: `py -3 main.py --explain` (dry-run + `explain-<дата>.json`), офлайн-разбор текста: `py -3 tools/explain.py "<текст>" [--weekly] [--json]`.
 - Неделя: `py -3 main.py --weekly --dry-run`.
 - Навигация: `py -3 nav.py --dry-run` (`--full-scan` — пролистать канал целиком).
 - В PATH нет рабочего `python` — запускать через `py -3`.
@@ -15,6 +16,7 @@
 ## Проверки перед push
 
 - Прогнать тесты и pyflakes.
+- На `pull_request`, push в `main` и вручную работает `.github/workflows/ci.yml`: pyflakes + тесты, без секретов и публикации. Если CI красный — не сливать.
 - Перед push в `main` — dry-run в GitHub Actions на отдельной ветке:
   dispatch `daily_post.yml` с `{"ref":"<ветка>","inputs":{"dry_run":"true","force":"true"}}`,
   дождаться `success` и проверить лог запуска.
@@ -26,12 +28,23 @@
 
 ## Архитектура
 
-- `main.py` — тонкая обёртка, вся логика в `digest/`.
-- `digest/news.py` — каналы `t.me/s`, RSS, сообщения боту.
-- `digest/ranking.py` — вес = рейтинг × тема, кластеры, отбор, франшизы.
+- `main.py` — CLI на ~70 строк: аргументы, логи, вызов `pipeline.run_daily` / `run_weekly` и совместимый `__getattr__` (`main.<имя>`).
+- `digest/pipeline.py` — сценарий дня (`run_daily`) и недели (`run_weekly`): сборка, публикация/ dry-run, архив, здоровье; `--explain` пишет `explain-<дата>.json`.
+- `digest/news.py` — загрузка каналов `t.me/s`, RSS, сообщений боту, реестр `SOURCE_FETCHERS`; `digest/sources.py` — `Source`/`build_sources(cfg)` (новый вид источника = загрузчик + запись в реестре).
+- `digest/links.py` — ссылки (`link_rank`, `borrow_link`, `post_link_rank`, `cluster_link_rank`, `is_video_lead`); `digest/clusters.py` — кластеры историй, представитель, вес, `selection_profile`, `select_top_clusters`, `selection_report`; `digest/ranking.py` — фасад-реэкспорт прежних имён.
+- `digest/explain.py` — машинный след: `theme_record`, `filter_record`, `explain_text`, `build_report`/`write_report`; `tools/explain.py` — офлайн CLI. След отбора: `select_top_clusters(..., explain=[...])`, `SelectionState.rejections`, `select.limit_full`.
+- `digest/compose/` — пакет: `texts.py`, `budget.py`, `links.py`, `render.py`, `prompt.py`, `validate.py`, `llm.py` (Gemini/Yandex, ретраи), `__init__.py` (`generate_digest_text` + реэкспорт). `digest/people/` — пакет: `display.py`, `films.py`, `tmdb.py`, `candidates.py`, `select.py` (отбор именинников), `__init__.py` (реэкспорт). В тестах подменяйте функции в подмодулях, где они вызываются (`digest.compose.llm.post_request`, `digest.people.tmdb.get_json`, `digest.people.select.fetch_tmdb_actor`).
+- `digest/policy/` — правила продукта без сети и состояния (одно место для «почему такая оценка»):
+  - `themes.py` — тема новости: базовая значимость (`base_rating`), поправки (`rate_story` → `ThemeVerdict` с цепочкой `RuleHit`), недельная тема (`week_rating`). Константы порогов и регулярки тем — здесь, не в `ranking.py`.
+  - `voices.py` — подтверждение источников: голоса, независимость, рейтинг истории (`confirmation_score`).
+  - Точка входа дня — `policy.rate_story(text, sources=..., posts=...)`; `news.py` пишет `theme_rules`, вес = `score × theme` (`ranking.cluster_weight` для готовой темы ничего не пересчитывает). `ranking.py` и `weekly.py` реэкспортируют старые имена — старые импорты и `main.<имя>` работают.
+  - Новое правило темы = новый `RuleHit` в `themes.py` + регистрация id в `BASE_RULES`/`CAP_RULES`/`WEEKLY_RULES` + тест в `tests/test_policy.py`. Не дублировать регулярки тем в других модулях.
+  - `filters.py` — фильтры новостей: `screen_text(text)` → `FilterHit(rule, reason, group)` или `None`, id в `FILTER_RULES` (реклама/стоп-слова, мем/хроника, подборки/перечисления, игры, «не про кино»). `digest/filters.py` — реэкспорт для старых импортов.
+  - `selection.py` — ограничения отбора: `SelectionState.try_add(cluster, profile, channel_limit)` → `SelectionRejection(rule, reason, detail)` или `None` (взят); id в `SELECTION_RULES` (российский порог, ролик без ссылки, потолок роликов, лимит канала, франшиза, человек, порог веса, сборы). `clusters.selection_profile` считает признаки, `select_top_clusters` — тонкий цикл; его `explain=[...]` и `clusters.selection_report` дают машинный след кандидатов.
+  - Новое правило фильтра или отбора = правило в `policy/filters.py` или `policy/selection.py` + id в реестре + тест в `tests/test_policy_filters.py` / `tests/test_policy_selection.py`.
+- `digest/ranking.py` — совместимый фасад-реэкспорт над `links.py`, `clusters.py` и `policy/` (прежние имена `ranking.*` работают).
 - `digest/text.py` — дубли, повторы прошлого дня, ссылки, имена.
 - `digest/state.py` — `state.json`, прошлый дайджест из канала, защита от дубля.
-- `digest/compose.py` — промпт и сборка поста; Gemini → Yandex → локально.
 - `digest/weekly.py` — «Главное за неделю» из архива.
 - `digest/archive.py` — `archive.jsonl` (хранится в ветке `state`).
 - `digest/channel.py` — опубликованная в канале версия поста: текст с правками, ссылка, просмотры.

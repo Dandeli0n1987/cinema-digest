@@ -23,33 +23,21 @@ from .constants import (
     MAX_TRAILERS_PER_POST,
     RSS_RELATIVE_SCORE,
 )
-from .filters import (
-    CINEMA_TOPIC_RE,
-    game_news_reason,
-    low_value_news_reason,
-    stop_word_reason,
-)
 from .http import (
     SESSION,
     describe_error,
     tg_ok,
     tg_url,
 )
+from .policy import low_value_news_reason, rate_story, screen_text
 from .ranking import (
-    BOX_OFFICE_DAILY_THEME,
     age_adjusted_views,
     cluster_stories,
-    MINOR_THEME,
-    TRAILER_THEME,
     cluster_weight,
-    is_box_office_news,
-    is_repeat_trailer,
     post_value,
-    reprint_theme_cap,
     select_top_clusters,
-    significance_factor,
-    theme_for_cluster,
 )
+from .sources import build_sources
 from .text import (
     clean_news_text,
     duplicate_reason,
@@ -272,27 +260,13 @@ def fetch_channel_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[di
             stats["короткое"] += 1
             continue
 
-        stop = stop_word_reason(text)
-        if stop:
-            stats["стоп-слово"] += 1
-            LOG.info("Пропуск новости [@%s] (%s): %s", username, stop, text[:80])
-            continue
-
-        low_value = low_value_news_reason(text)
-        if low_value:
-            stats["стоп-слово"] += 1
-            LOG.info("Пропуск новости [@%s] (%s): %s", username, low_value, text[:80])
-            continue
-
-        game = game_news_reason(text)
-        if game:
-            stats["не про кино"] += 1
-            LOG.info("Пропуск новости [@%s] (%s): %s", username, game, text[:80])
-            continue
-
-        if not CINEMA_TOPIC_RE.search(text):
-            stats["не про кино"] += 1
-            LOG.info("Пропуск новости [@%s] (не про кино): %s", username, text[:80])
+        # Фильтры поста — именованные правила policy.filters: стоп-слова,
+        # мусорные форматы, игры, «не про кино». Первое сработавшее правило
+        # даёт причину и группу статистики канала.
+        hit = screen_text(text)
+        if hit:
+            stats[hit.group] += 1
+            LOG.info("Пропуск новости [@%s] (%s): %s", username, hit.reason, text[:80])
             continue
 
         if cfg.min_news_views and views < cfg.min_news_views:
@@ -485,27 +459,10 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
             stats["короткое"] += 1
             continue
 
-        stop = stop_word_reason(text)
-        if stop:
-            stats["стоп-слово"] += 1
-            LOG.info("Пропуск новости RSS %s (%s): %s", name, stop, text[:80])
-            continue
-
-        low_value = low_value_news_reason(text)
-        if low_value:
-            stats["стоп-слово"] += 1
-            LOG.info("Пропуск новости RSS %s (%s): %s", name, low_value, text[:80])
-            continue
-
-        game = game_news_reason(text)
-        if game:
-            stats["не про кино"] += 1
-            LOG.info("Пропуск новости RSS %s (%s): %s", name, game, text[:80])
-            continue
-
-        if not CINEMA_TOPIC_RE.search(text):
-            stats["не про кино"] += 1
-            LOG.info("Пропуск новости RSS %s (не про кино): %s", name, text[:80])
+        hit = screen_text(text)
+        if hit:
+            stats[hit.group] += 1
+            LOG.info("Пропуск новости RSS %s (%s): %s", name, hit.reason, text[:80])
             continue
 
         candidate = {
@@ -552,6 +509,14 @@ def fetch_rss_posts(cfg: Config, url: str, now_utc, cutoff) -> tuple[list[dict],
     return posts, stats
 
 
+# Реестр загрузчиков источников: ключ — `Source.kind` из digest/sources.py.
+# Новый вид источника подключается здесь, остальной конвейер не меняется.
+SOURCE_FETCHERS = {
+    "channel": fetch_channel_posts,
+    "rss": fetch_rss_posts,
+}
+
+
 def get_top_channel_news(
     cfg: Config,
     exclude_news,
@@ -560,6 +525,7 @@ def get_top_channel_news(
     min_count: int = 0,
     now_utc: dt.datetime | None = None,
     details: list | None = None,
+    explain: list | None = None,
 ) -> list[str]:
     """Собирает новости из каналов и RSS и ранжирует их относительно уровня источника.
 
@@ -580,6 +546,7 @@ def get_top_channel_news(
     cutoff = now_utc - dt.timedelta(hours=cfg.news_max_age_hours)
     urls = cfg.channel_urls or (DEFAULT_CHANNEL_URL,)
     rss_urls = cfg.rss_urls
+    sources = build_sources(cfg)
     names = ", ".join("@" + url.rstrip("/").rsplit("/", 1)[-1] for url in urls)
 
     LOG.info(
@@ -593,35 +560,35 @@ def get_top_channel_news(
 
     channels: list[tuple[str, list[dict], dict]] = []
     rss_feeds: list[tuple[str, list[dict], dict]] = []
-    workers = max(1, min(6, len(urls) + len(rss_urls)))
+    workers = max(1, min(6, len(sources)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        channel_futures = {
-            executor.submit(fetch_channel_posts, cfg, url, now_utc, cutoff): url
-            for url in urls
+        futures = {
+            executor.submit(
+                SOURCE_FETCHERS[source.kind], cfg, source.url, now_utc, cutoff
+            ): source
+            for source in sources
         }
-        rss_futures = {
-            executor.submit(fetch_rss_posts, cfg, url, now_utc, cutoff): url
-            for url in rss_urls
-        }
-        for future in as_completed({**channel_futures, **rss_futures}):
-            url = channel_futures.get(future) or rss_futures[future]
-            is_rss = future in rss_futures
-            label = (urllib.parse.urlsplit(url).hostname or url).lower()
-            if label.startswith("www."):
-                label = label[4:]
-            if not is_rss:
-                label = url.rstrip("/").rsplit("/", 1)[-1]
+        for future in as_completed(futures):
+            source = futures[future]
+            label = source.label
             try:
                 posts, stats = future.result()
             except Exception as exc:  # noqa: BLE001
-                LOG.warning("%s %s: %s", "RSS" if is_rss else "Канал", label, describe_error(exc))
+                LOG.warning(
+                    "%s %s: %s",
+                    "RSS" if source.kind == "rss" else "Канал",
+                    label,
+                    describe_error(exc),
+                )
                 continue
-            if is_rss:
+            if source.kind == "rss":
                 rss_feeds.append((label, posts, stats))
             else:
                 channels.append((label, posts, stats))
 
-    order = {url.rstrip("/").rsplit("/", 1)[-1]: index for index, url in enumerate(urls)}
+    order = {
+        url.rstrip("/").rsplit("/", 1)[-1]: index for index, url in enumerate(urls)
+    }
     channels.sort(key=lambda item: order.get(item[0], 99))
     rss_order = {
         (urllib.parse.urlsplit(url).hostname or url).lower().removeprefix("www."): index
@@ -690,38 +657,20 @@ def get_top_channel_news(
     # растёт от подтверждения, но с убывающей отдачей.
     clusters = cluster_stories(filtered)
     for cluster in clusters:
-        base_theme = significance_factor(cluster["text"])
-        cluster["theme"] = theme_for_cluster(cluster["text"], cluster["sources"], cluster["posts"])
-        if cluster["theme"] != base_theme:
-            LOG.info(
-                "Слух без подтверждения: тема %.2f → %.2f: %s",
-                base_theme, cluster["theme"], cluster["text"][:80],
-            )
-        # Русская перепечатка пересказывает чужую рецензию: тема 1.4 (уровень
-        # трейлера) давала «Рецензии на сериалы» проходной вес.
-        capped = reprint_theme_cap(cluster["theme"], cluster["text"], cluster["sources"])
-        if capped != cluster["theme"]:
-            LOG.info(
-                "Перепечатка не поднимает тему: %.2f → %.2f: %s",
-                cluster["theme"], capped, cluster["text"][:80],
-            )
-            cluster["theme"] = capped
-        # Сборы в ежедневном посте — рядовая новость, а не «самое интересное
-        # за день»: тема 1.0 вместо 1.4. Иначе касса с тремя перепечатками
-        # обгоняла трейлеры и крупные события (16.11).
-        if is_box_office_news(cluster["text"]) and cluster["theme"] > BOX_OFFICE_DAILY_THEME:
-            LOG.info(
-                "Сборы в дневном посте: тема %.2f → %.2f: %s",
-                cluster["theme"], BOX_OFFICE_DAILY_THEME, cluster["text"][:80],
-            )
-            cluster["theme"] = BOX_OFFICE_DAILY_THEME
-        # Не первый ролик: достаточно, чтобы это сказал хоть один пересказ
-        # (12.11: intermedia — «в трейлере», kg-portal — «второй тизер»).
-        if cluster["theme"] == TRAILER_THEME and any(
-            is_repeat_trailer(post["text"]) for post in cluster.get("posts", [])
-        ):
-            LOG.info("Не первый трейлер (по одному из пересказов): %s", cluster["text"][:80])
-            cluster["theme"] = MINOR_THEME
+        # Тема и все поправки к ней (российский контент, слух, перепечатка,
+        # дневной потолок сборов, повторный ролик в пересказе) — одно правило
+        # политики; hits показывают, какие именно правила сработали.
+        rating = rate_story(
+            cluster["text"], sources=cluster["sources"], posts=cluster["posts"]
+        )
+        cluster["theme"] = rating.theme
+        cluster["theme_rules"] = rating.rules
+        for hit in rating.hits:
+            if hit.before is not None:
+                LOG.info(
+                    "Тема %.2f → %.2f [%s: %s]: %s",
+                    hit.before, hit.after, hit.rule, hit.note, cluster["text"][:80],
+                )
         cluster["weight"] = cluster_weight(cluster)
     clusters.sort(key=lambda cluster: cluster["weight"], reverse=True)
 
@@ -740,6 +689,7 @@ def get_top_channel_news(
         min_weight=cfg.min_news_weight,
         min_count=min_count,
         max_trailers=MAX_TRAILERS_PER_POST,
+        explain=explain,
     )
 
     for index, cluster in enumerate(selected, 1):
@@ -759,6 +709,7 @@ def get_top_channel_news(
                 "sources": list(cluster["sources"]),
                 "score": cluster["score"],
                 "theme": cluster.get("theme"),
+                "theme_rules": list(cluster.get("theme_rules", ())),
                 "weight": cluster.get("weight", 0.0),
                 "link_origin": cluster.get("link_origin", ""),
                 "permalink": cluster.get("permalink", ""),

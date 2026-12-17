@@ -9,7 +9,8 @@
 
 ## Структура проекта
 
-`main.py` — точка входа: `python main.py [--dry-run] [--force]`. Логика разложена по пакету `digest/`:
+`main.py` — CLI: `python main.py [--dry-run] [--force] [--weekly] [--explain]`; настраивает логи и зовёт
+`digest/pipeline.py` (`run_daily` / `run_weekly`). Логика разложена по пакету `digest/`:
 
 | Модуль | Что внутри |
 |---|---|
@@ -17,13 +18,23 @@
 | `config.py` | `Config` и чтение переменных окружения (и `.env`) |
 | `http.py` | сессия `requests` с ретраями, обёртки Telegram Bot API |
 | `text.py` | предложения, слова, ссылки, имена, дубли и повторы прошлого дня |
-| `filters.py` | стоп-слова, реклама, мусорные посты, «не про кино» |
-| `ranking.py` | тема новости, кластеры историй, вес, отбор в пост |
-| `news.py` | Telegram-каналы, RSS, сообщения боту |
-| `people.py` | именинники: Wikidata, Wikipedia, TMDB, известность, квота РФ |
+| `policy/filters.py` | стоп-слова, реклама, мусорные форматы, игры, «не про кино» — именованные `FilterHit` |
+| `policy/selection.py` | ограничения отбора в пост: российский порог, ролик без ссылки, потолок роликов, канал, франшиза, человек, порог веса, сборы — `SelectionRejection` |
+| `filters.py` | совместимость: реэкспорт правил из `policy/filters.py` |
+| `policy/` | правила продукта: `themes.py` — тема новости и поправки (`RuleHit`), `voices.py` — подтверждение источников и рейтинг истории, `filters.py` — фильтры новостей, `selection.py` — ограничения отбора |
+| `links.py` | ссылки новости: разряды источников (`link_rank`), `borrow_link`, `post_link_rank`, `cluster_link_rank`, `is_video_lead` |
+| `clusters.py` | кластеры историй, представитель, вес = рейтинг × тема, профиль кандидата, `select_top_clusters` и `selection_report` |
+| `ranking.py` | совместимый фасад над `links.py`, `clusters.py` и `policy/` (прежние имена `ranking.*`) |
+| `news.py` | загрузка источников (Telegram-каналы, RSS, сообщения боту), реестр `SOURCE_FETCHERS`, склейка и оценка кандидатов |
+| `sources.py` | `Source(kind, url, label)` и `build_sources(cfg)` — источники запуска как адаптеры (канал, RSS) |
+| `people/` | именинники: `display.py` (имя/возраст/роль), `films.py` (фильмы, роли, звёздность), `tmdb.py` (карточка TMDB), `candidates.py` (Wikidata/Wikipedia, страницы, дедуп), `select.py` (квоты, пороги, `get_birthday_actors`) |
 | `premieres.py` | премьеры дня из TMDB |
 | `collage.py` | коллаж из фото |
-| `compose.py` | сборка поста и переписывание новостей моделью (Gemini, Yandex) |
+| `compose/` | сборка поста и переписывание моделью: `texts.py` (тип и обрезка), `budget.py` (бюджет длины), `links.py` (ссылки в строке), `render.py` (HTML/fallback), `prompt.py`, `validate.py`, `llm.py` (Gemini/Yandex), `__init__.py` (`generate_digest_text` и реэкспорт) |
+| `pipeline.py` | сценарий дня (`run_daily`) и недели (`run_weekly`): сборка, запись, публикация, архив, здоровье |
+| `explain.py` | машинный след объяснений: `theme_record`, `filter_record`, `explain_text`, `build_report`/`write_report` |
+| `tools/explain.py` | офлайн-разбор текста новости (фильтры + тема + цепочка правил) без сети и ключей |
+| `people.py`, `compose.py`, `ranking.py`, `filters.py` | совместимые фасады/пакеты: старые импорты и `main.<имя>` работают |
 | `state.py` | `state.json`, защита от дубля, прошлый дайджест из канала |
 | `publish.py` | отправка поста в Telegram |
 | `channel.py` | дайджесты из веб-превью канала: текст с правками, ссылка, просмотры |
@@ -33,12 +44,110 @@
 | `nav_run.py` | запуск навигации: чтение канала, `nav_state.json`, публикация оглавлений |
 | `nav_publish.py` | `sendMessage`, `editMessageText`, `pinChatMessage` для навигации |
 
-Зависимости идут в одну сторону: `constants` → `text` → `filters`/`ranking` → `news` → `compose` → `main`.
+Зависимости идут сверху вниз: `constants` → `text` → `policy` → `links`/`clusters` → `news` → `pipeline` → `main`
+(`people/` и `compose/` подключаются к `pipeline` и друг к другу явными импортами своих подмодулей).
 Всё публичное по-прежнему доступно как `main.<имя>`. Это нужно для совместимости, но новый код
 лучше импортировать из модулей. В тестах подменяйте функцию в том модуле, где она определена
 (например, `digest.state.load_state`).
 
+### Правила тем и источников (`digest/policy/`)
+
+Тема новости считается в одном месте — `policy.themes.rate_story(text, sources=..., posts=...)`.
+Она возвращает `ThemeVerdict(theme, hits)`: итоговую тему и цепочку сработавших правил
+`RuleHit(rule, effect, before, after, note)` со стабильными id (`theme.major`, `theme.trailer`,
+`cap.russian`, `cap.rumor`, `cap.reprint`, `cap.box_office_daily`, `cap.repeat_trailer`).
+Порядок поправок: база → российский потолок 1.0 → слух без второго независимого источника ×0.7 →
+потолок перепечатки 1.0 → дневной потолок сборов 1.0 → «не первый ролик» в любом пересказе 0.5.
+Недельная тема — `policy.themes.week_rating`: только база и поправка `weekly.critics` (рецензии 1.2,
+касса остаётся 1.4).
+
+Подтверждение источников — `policy.voices`: `confirmation_score = лучший голос + 0.25 × остальные`
+(не больше +0.5), русские перепечатки — один голос (`independent_voices`).
+
+`news.py` после кластеризации пишет в кластер `theme`, `theme_rules` и `weight = score × theme`;
+`ranking.cluster_weight` для готовой темы только умножает. Старые имена (`ranking.significance_factor`,
+`ranking.theme_for_cluster`, `weekly.week_theme` и т.п.) остались обёртками над `policy`.
+
+**Как добавить правило темы:** новый `RuleHit` в `digest/policy/themes.py` (сначала база или потолок —
+по смыслу), регистрация id в `BASE_RULES`/`CAP_RULES`/`WEEKLY_RULES`, тест в `tests/test_policy.py`
+и, если правило меняет реальный отбор, прогон регрессионных снимков.
+
+### Фильтры и ограничения отбора
+
+`policy.filters.screen_text(text)` прогоняет пост через правила в прежнем порядке:
+реклама/стоп-слово/конкурс → мем/светская хроника → «разное из интервью»/подборка/перечисление →
+игровая новость → «не про кино». Возвращает `FilterHit(rule, reason, group)` или `None`;
+`group` — счётчик статистики канала («стоп-слово» или «не про кино»). `news.py` вызывает
+только `screen_text`; старые функции (`stop_word_reason`, `low_value_news_reason`,
+`game_news_reason`, `social_or_meme_reason`) остались обёртками над теми же правилами, а
+`digest/filters.py` — реэкспортом для старых импортов.
+
+`policy.selection.SelectionState` хранит состояние подборки и в `try_add(cluster, profile,
+channel_limit)` возвращает `None` (взят) или `SelectionRejection(rule, reason, detail)`.
+Порядок правил: `select.russian_min_weight` → `select.video_without_link` → `select.trailer_cap` →
+`select.channel_limit` → `select.franchise_duplicate` → `select.subject_duplicate` →
+`select.below_threshold` → `select.box_office_duplicate`. `ranking.selection_profile(cluster)`
+считает признаки кандидата (вес, тип, ссылка, франшиза, человек, сборы), `select_top_clusters`
+остаётся тонким циклом на два прохода с логами. Второй проход ослабляет только лимит канала.
+Чтобы добавить ограничение: новое правило в `SelectionState.rejection`, id в `SELECTION_RULES`,
+тест в `tests/test_policy_selection.py`.
+
+### Как посмотреть, почему новость оценена так или не попала в пост
+
+- `py -3 tools/explain.py "<текст новости>"` — офлайн (без сети и ключей): покажет, какой фильтр
+  сработал (или что пост проходит), тему дня и все `RuleHit` с `before → after`; `--weekly` считает
+  недельную тему, `--json` даёт машинный вывод. Без аргументов читает строки из stdin.
+- `py -3 main.py --explain` — полный дневной dry-run с записью `explain-<дата>.json`: для каждого
+  кандидата отбора в файле есть `text`, `weight`, `theme`, `theme_rules`, `selected`, а у
+  отсеянных — `rule` (`select.franchise_duplicate`, `select.below_threshold`, …) и `reason`;
+  не успевшие в лимит подборки помечаются `select.limit_full`. Путь — `EXPLAIN_PATH`, флаг включает
+  `--dry-run` и ничего не публикует. `EXPLAIN=true` включает отчёт и в обычном запуске.
+- Правила и следы: `policy.rate_story` → `ThemeVerdict.hits`; `policy.filters.screen_text` →
+  `FilterHit`; `policy.selection.SelectionState` → `SelectionRejection` (хранятся в `state.rejections`);
+  `clusters.select_top_clusters(..., explain=[...])` и `clusters.selection_report` собирают след.
+
 ## Последние изменения
+
+- **17.12. Этапы 2–3: модули разрезаны, добавлен режим объяснений.**
+  - `digest/ranking.py` (606 строк) разрезан: ссылки → `digest/links.py` (180), кластеры, вес и
+    отбор → `digest/clusters.py` (416+), `ranking.py` — фасад-реэкспорт (104).
+  - `main.py` (448) — теперь CLI на 72 строки; сценарий дня и недели → `digest/pipeline.py`
+    (`run_daily`, `run_weekly`). `--explain` добавляет dry-run и `explain-<дата>.json`.
+  - `digest/compose.py` (1104) → пакет `digest/compose/`: `texts`, `budget`, `links`, `render`,
+    `prompt`, `validate`, `llm`, `__init__` (`generate_digest_text` + реэкспорт всех 84 имён).
+  - `digest/people.py` (1288) → пакет `digest/people/`: `display`, `films`, `tmdb`, `candidates`,
+    `select` (87 экспортов в `__init__`). Тесты теперь подменяют функции в подмодулях, где они
+    вызываются (`digest.compose.llm.post_request`, `digest.people.tmdb.get_json` и т.п.).
+  - `digest/sources.py`: `Source`/`build_sources(cfg)`, реестр `news.SOURCE_FETCHERS` — новый вид
+    источника добавляется загрузчиком и записью в реестре, конвейер не меняется.
+  - `digest/explain.py` + `tools/explain.py`: машинный след и офлайн-разбор; `SelectionState`
+    хранит `rejections`, `selection_report` помечает `select.limit_full`.
+  - Новые тесты: `tests/test_explain.py` (12), `tests/test_sources.py` (5). Всего тестов 546;
+    pyflakes чистый, 14 регрессионных снимков зелёные.
+
+- **17.12. Этап 1, продолжение: фильтры и ограничения отбора — в `policy/`.**
+  - `digest/policy/filters.py`: 10 именованных правил (`FILTER_RULES`) с прежними причинами
+    и группами статистики; `screen_text` заменил в `news.py` четыре последовательные проверки
+    в обоих источниках (каналы и RSS). `digest/filters.py` стал реэкспортом (~250 строк → 60).
+  - `digest/policy/selection.py`: 8 правил отбора (`SELECTION_RULES`), `SelectionState`,
+    `SelectionRejection`; `ranking.select_top_clusters` — тонкий цикл на два прохода,
+    `ranking.selection_profile` считает признаки кандидата.
+  - Сверка со старым кодом из git: 1217 строк корпуса — 0 расхождений в фильтрах,
+    120 случайных наборов кластеров — 0 расхождений в отборе.
+  - Новые тесты: `tests/test_policy_filters.py` (6) и `tests/test_policy_selection.py` (13).
+    Всего тестов 529; pyflakes чистый.
+
+- **17.12. Этап 0 и пилот политики тем.**
+  - CI на `pull_request`, push в `main` и вручную: `.github/workflows/ci.yml` — pyflakes + тесты
+    на Python 3.11, без секретов и публикации. `tests/test_ci_workflow.py` держит триггеры и шаги.
+  - Пакет `digest/policy/`: `themes.py` (тема новости, поправки, `RuleHit`, `rate_story`,
+    `week_rating`) и `voices.py` (голоса, независимость, `confirmation_score`). `ranking.py`
+    лишился ~560 строк правил темы и реэкспортирует прежние имена; `weekly.py` больше не держит
+    свою копию `CRITICS_RE` и `week_theme`; `news.py` оценивает историю одним `rate_story`.
+    Поведение отбора не менялось: все старые тесты и 14 регрессионных снимков зелёные.
+  - `tests/test_policy.py` (23 теста): каждый базовый id имеет кейс, цепочка `before/after`
+    связна, слух/перепечатка/сборы/повторный ролик/недельные рецензии дают ожидаемые `RuleHit`.
+    Всего тестов 510; pyflakes чистый.
 
 - **Issue #7: формула отбора и сборка поста, 16.11.**
   - Ссылки в посте — только на первоисточник. Из текста вырезаются t.me-каналы,
