@@ -1,0 +1,113 @@
+"""Фильтры новостей как именованные правила (digest/policy/filters.py).
+
+Каждое правило фильтра имеет id (`FilterHit.rule`), причину для лога и
+группу статистики канала. Тесты держат полноту реестра и порядок правил:
+первое сработавшее правило — причина пропуска.
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from digest import filters as compat_filters, policy  # noqa: E402
+from digest.policy import filters as policy_filters  # noqa: E402
+from digest.policy.filters import FILTER_RULES, screen_text  # noqa: E402
+
+# Тексты подобраны так, чтобы сработало ровно одно правило фильтра.
+CASES = (
+    ("filter.ad",
+     "Реклама: скидка на билеты в кино по промокоду KINO.",
+     "реклама \\bреклама\\b", "стоп-слово"),
+    ("filter.stop_word",
+     "В этот день 20 лет назад вышел первый фильм трилогии.",
+     "стоп-слово \\bв этот день\\b", "стоп-слово"),
+    ("filter.contest",
+     "Конкурс на лучший постер фильма объявлен среди читателей.",
+     "стоп-слово конкурс", "стоп-слово"),
+    ("filter.meme",
+     "POV: смотришь «Мстителей» и видишь, как выходит Паттинсон.",
+     "мем вместо новости", "стоп-слово"),
+    ("filter.social",
+     "Прекрасная Кэйли Спэни на прошедшем спецпоказе в Лос-Анджелесе.",
+     "светская хроника вместо новости", "стоп-слово"),
+    ("filter.interview_roundup",
+     "Разное из интервью: актёр рассказал о съёмках фильма.",
+     "«разное из интервью»: фактов 0 < 3", "стоп-слово"),
+    ("filter.roundup",
+     "Дайджест трейлеров за неделю: самые громкие ролики.",
+     "подборка/дайджест вместо новости", "стоп-слово"),
+    ("filter.enumeration",
+     "Номинанты: ▫ Альфа ▫ Бета ▫ Гамма",
+     "перечисление вместо новости (пунктов 3)", "стоп-слово"),
+    ("filter.game",
+     "GTA VI показала крупнейший старт, выручка за день 3,79 млрд долларов.",
+     "игровая новость вместо кино", "не про кино"),
+    ("filter.not_cinema",
+     "Правительство утвердило бюджет на следующий год.",
+     "не про кино", "не про кино"),
+)
+
+
+class FilterRuleTest(unittest.TestCase):
+    def test_every_filter_rule_has_a_case(self):
+        self.assertEqual({rule for rule, _, _, _ in CASES}, set(FILTER_RULES))
+
+    def test_cases_return_their_rule_reason_and_group(self):
+        for rule, text, reason, group in CASES:
+            with self.subTest(rule=rule, text=text):
+                hit = screen_text(text)
+                self.assertIsNotNone(hit)
+                self.assertEqual((hit.rule, hit.reason, hit.group), (rule, reason, group))
+                self.assertIn(hit.rule, FILTER_RULES)
+
+    def test_normal_news_pass(self):
+        for text in (
+            "Вышел первый трейлер «Дюны 3» Дени Вильнёва.",
+            "Netflix отменил сериал «Ястреб» после первого сезона.",
+            "Критики оценили фильм на 87% на Rotten Tomatoes.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(screen_text(text))
+
+    def test_first_rule_wins_in_the_old_order(self):
+        # «GTA» — игра и «не про кино» одновременно: сначала правило игры.
+        self.assertEqual(screen_text("GTA VI вышла на PlayStation.").rule, "filter.game")
+        # Реклама проверяется раньше стоп-слов (и раньше мусорных форматов).
+        hit = screen_text("POV: реклама нового фильма по промокоду KINO.")
+        self.assertEqual(hit.rule, "filter.ad")
+        # Стоп-слово проверяется раньше мусорных форматов (мема).
+        hit = screen_text("POV: фотосессия актёра на съёмочной площадке.")
+        self.assertEqual(hit.rule, "filter.stop_word")
+        # «Разное из интервью» с тремя и более фактами проходит дальше:
+        # мусорным форматом не считается.
+        roundup = "Разное из интервью: ▫ вышел трейлер ▫ утвердили актёра ▫ назвали дату премьеры фильма."
+        self.assertNotEqual(getattr(screen_text(roundup), "rule", None), "filter.interview_roundup")
+
+    def test_old_reason_functions_keep_their_strings(self):
+        self.assertEqual(
+            policy.low_value_news_reason(CASES[3][1]), "мем вместо новости"
+        )
+        self.assertEqual(
+            policy.game_news_reason(CASES[8][1]), "игровая новость вместо кино"
+        )
+        self.assertEqual(
+            policy.stop_word_reason(CASES[0][1]), CASES[0][2]
+        )
+        self.assertIsNone(policy.low_value_news_reason("Вышел трейлер «Дюны 3»."))
+
+    def test_compat_module_reexports_policy(self):
+        self.assertIs(compat_filters.stop_word_reason, policy_filters.stop_word_reason)
+        self.assertIs(compat_filters.low_value_news_reason, policy_filters.low_value_news_reason)
+        self.assertIs(compat_filters.game_news_reason, policy_filters.game_news_reason)
+        self.assertIs(compat_filters.social_or_meme_reason, policy_filters.social_or_meme_reason)
+        self.assertIs(compat_filters.CINEMA_TOPIC_RE, policy_filters.CINEMA_TOPIC_RE)
+        self.assertIs(compat_filters.JUNK_PATTERNS, policy_filters.JUNK_PATTERNS)
+        self.assertIs(compat_filters.screen_text, screen_text)
+        self.assertIs(policy.screen_text, screen_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

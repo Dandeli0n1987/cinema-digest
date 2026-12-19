@@ -243,7 +243,7 @@ def tmdb_router(search_results, details_by_id):
 
 class TmdbActorTest(unittest.TestCase):
     def run_actor(self, results, details, name="Густаф Скарсгард", year=1980):
-        with mock.patch.object(people, "get_json", side_effect=tmdb_router(results, details)):
+        with mock.patch.object(people.tmdb, "get_json", side_effect=tmdb_router(results, details)):
             return people.fetch_tmdb_actor(make_cfg(), name, year, 2026, sitelinks=40, ru_views=30000)
 
     def test_namesake_and_dead_skipped_name_from_wikidata(self):
@@ -291,10 +291,10 @@ class BirthdayFlowTest(unittest.TestCase):
                     "age": now_year - year, "movies": "«Кино»"}
 
         cfg = make_cfg(ru_quota=1, ru_quota_min_fame=2.4, min_actor_fame=2.3)
-        with mock.patch.object(people, "get_wikidata_candidates", return_value=world), \
-                mock.patch.object(people, "get_wikidata_ru_candidates", return_value=ru), \
-                mock.patch.object(people, "get_ruwiki_pageviews", return_value={}), \
-                mock.patch.object(people, "fetch_tmdb_actor", side_effect=fake_actor), \
+        with mock.patch.object(people.select, "get_wikidata_candidates", return_value=world), \
+                mock.patch.object(people.select, "get_wikidata_ru_candidates", return_value=ru), \
+                mock.patch.object(people.select, "get_ruwiki_pageviews", return_value={}), \
+                mock.patch.object(people.select, "fetch_tmdb_actor", side_effect=fake_actor), \
                 self.assertLogs("cinema-digest", level="WARNING") as logs:
             final = people.get_birthday_actors(cfg, NOW)
         names = [p["name"] for p in final]

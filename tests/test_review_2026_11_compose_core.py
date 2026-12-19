@@ -47,7 +47,7 @@ class ProviderParsingTest(unittest.TestCase):
         response = gemini_response(
             {"candidates": [{"content": {"parts": [{"text": None}]}}]}
         )
-        with mock.patch.object(compose_mod, "post_request", return_value=response):
+        with mock.patch.object(compose_mod.llm, "post_request", return_value=response):
             text = compose_mod.call_gemini(make_cfg(models=("a",)), "prompt")
         self.assertIsNone(text)
 
@@ -55,7 +55,7 @@ class ProviderParsingTest(unittest.TestCase):
         response = gemini_response(
             {"candidates": [{"content": {"parts": [{"text": 5}]}}]}
         )
-        with mock.patch.object(compose_mod, "post_request", return_value=response):
+        with mock.patch.object(compose_mod.llm, "post_request", return_value=response):
             text = compose_mod.call_gemini(make_cfg(models=("a",)), "prompt")
         self.assertIsNone(text)
 
@@ -69,7 +69,7 @@ class ProviderParsingTest(unittest.TestCase):
             yandex_models=("a",),
             yandex_base_url="https://yandex.example/v1",
         )
-        with mock.patch.object(compose_mod, "post_request", return_value=response):
+        with mock.patch.object(compose_mod.llm, "post_request", return_value=response):
             text = compose_mod.call_yandex(cfg, "prompt")
         self.assertEqual(text, "1. Да.")
 
@@ -81,7 +81,7 @@ class ProviderParsingTest(unittest.TestCase):
             yandex_models=("a",),
             yandex_base_url="https://yandex.example/v1",
         )
-        with mock.patch.object(compose_mod, "post_request", return_value=response):
+        with mock.patch.object(compose_mod.llm, "post_request", return_value=response):
             text = compose_mod.call_yandex(cfg, "prompt")
         self.assertIsNone(text)
 
@@ -115,8 +115,8 @@ class ModelRotationTest(unittest.TestCase):
             )
 
         cfg = make_cfg(models=("a", "b"))
-        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
-                mock.patch.object(compose_mod.time, "sleep"):
+        with mock.patch.object(compose_mod.llm, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.llm.time, "sleep"):
             post = m.generate_digest_text(cfg, NOW, [], self.SOURCES, [])
 
         self.assertEqual(calls, ["a", "b"])
@@ -149,8 +149,8 @@ class YandexStatusTest(unittest.TestCase):
             yandex_models=("a", "b"),
             yandex_base_url="https://yandex.example/v1",
         )
-        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
-                mock.patch.object(compose_mod.time, "sleep"):
+        with mock.patch.object(compose_mod.llm, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.llm.time, "sleep"):
             text = compose_mod.call_yandex(cfg, "prompt")
         return text, calls
 
@@ -181,8 +181,8 @@ class GeminiNetworkRetryTest(unittest.TestCase):
             return result
 
         cfg = make_cfg(models=("a", "b"))
-        with mock.patch.object(compose_mod, "post_request", side_effect=fake_post), \
-                mock.patch.object(compose_mod.time, "sleep"):
+        with mock.patch.object(compose_mod.llm, "post_request", side_effect=fake_post), \
+                mock.patch.object(compose_mod.llm.time, "sleep"):
             text = compose_mod.call_gemini(cfg, "prompt")
         return text, calls
 

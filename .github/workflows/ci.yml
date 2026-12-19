@@ -1,0 +1,50 @@
+name: CI
+
+# Проверка каждого pull_request и push в main: pyflakes + тесты без сети.
+# Боевые daily_post.yml и nav.yml остаются как были; этот workflow ничего
+# не публикует, не читает секреты и не пишет в ветку state.
+# Работает и вручную (workflow_dispatch) — например, для прогона на ветке.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Скачивание кода
+        uses: actions/checkout@v7
+
+      - name: Установка Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Установка библиотек
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Проверка кода (pyflakes)
+        run: python -m pyflakes main.py nav.py digest tools tests
+
+      # Секреты обнулены, как в боевом workflow: тесты не должны случайно
+      # опубликовать пост или потратить квоты API.
+      - name: Тесты
+        env:
+          TELEGRAM_BOT_TOKEN: ''
+          TELEGRAM_CHAT_ID: ''
+          TELEGRAM_ADMIN_CHAT_ID: ''
+          GEMINI_API_KEY: ''
+          TMDB_API_KEY: ''
+          YANDEX_API_KEY: ''
+          YANDEX_FOLDER_ID: ''
+          HEALTHCHECK_URL: ''
+        run: python -m unittest discover -s tests -v
