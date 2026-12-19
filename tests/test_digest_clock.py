@@ -98,7 +98,15 @@ class RelayTest(unittest.TestCase):
 
     def run_relay(self, dispatch):
         buffer = io.StringIO()
-        env = {"GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "token", "GITHUB_OUTPUT": ""}
+        # GITHUB_REF_NAME в Actions задан (на ветке — её имя), а relay по
+        # умолчанию передаёт ход ветке main. Явно фиксируем окружение, иначе
+        # тест падает в dry-run на рабочей ветке и в pull_request.
+        env = {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GH_TOKEN": "token",
+            "GITHUB_OUTPUT": "",
+            "GITHUB_REF_NAME": "main",
+        }
         with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
             with unittest.mock.patch.dict("os.environ", env, clear=False):
                 with unittest.mock.patch.object(digest_clock, "dispatch", dispatch):
