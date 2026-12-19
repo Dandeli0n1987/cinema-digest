@@ -9693,6 +9693,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/839"
     },
+    "840": {
+     "album": false,
+     "date": "2026-12-19",
+     "essay_candidate": false,
+     "first_line": "Кинодень: 19 декабря 2026",
+     "has_text": true,
+     "id": 840,
+     "needs_attention": false,
+     "published_at": "2026-12-19T10:37:26+00:00",
+     "reason": "в навигацию не идёт: кинодень",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "2af28f097834bd41",
+     "text_len": 755,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/840"
+    },
     "87": {
      "album": false,
      "date": "2025-04-14",
