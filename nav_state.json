@@ -1890,7 +1890,7 @@
     },
     "pin": "4d5f1249c0ebc16b"
    },
-   "last_full_scan": "2026-12-13T01:15:51+00:00",
+   "last_full_scan": "2026-12-20T15:17:47+00:00",
    "messages": {
     "indexes": {
      "Кино на вечер": [
@@ -9710,6 +9710,24 @@
      "title": null,
      "unsupported": false,
      "url": "https://t.me/vestnikkino/840"
+    },
+    "841": {
+     "album": false,
+     "date": "2026-12-20",
+     "essay_candidate": false,
+     "first_line": "Кинодень: 20 декабря 2026",
+     "has_text": true,
+     "id": 841,
+     "needs_attention": false,
+     "published_at": "2026-12-20T08:23:40+00:00",
+     "reason": "в навигацию не идёт: кинодень",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "e44080a9caec7ca8",
+     "text_len": 500,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/841"
     },
     "87": {
      "album": false,
