@@ -74,6 +74,8 @@ SKIP_PATTERNS = tuple(
         r"\bлет назад\b",
         r"\bюбилей",
         r"\b(?:умер(?!енн|ённ)\w*|скончал\w*|погиб(?!ел)\w*)",
+        r"\b(?:уш[её]л|ушл[аи])\s+из\s+жизни\b",
+        r"^некролог\b",
         r"\bгодовщин",
         r"\bпамяти\b",
         r"\bистория дня\b",
@@ -101,6 +103,7 @@ AD_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         r"\bреклама\b",
+        r"\bчто[- ]то\s+рекламиру(?:ет|ют)\b",
         r"\berid\b",
         r"\bпромокод",
         r"\bподпиш(?:ись|итесь)\b",
@@ -141,6 +144,20 @@ ROUNDUP_START_RE = re.compile(
 # просмотры и заняли два слота из трёх.
 MEME_RE = re.compile(
     r"\bPOV\b|\bржу\b|\bРЖАКА\b|\bшутк\w*|\bшутят\b|\bприкол\w*|\bмем\w*",
+    re.IGNORECASE,
+)
+
+# «Фильм А»? «Фильм Б»? Нет, я смотрю… — вопросы уже разбили текст
+# на предложения. Проверяем начало поста целиком, без привязки к тайтлам.
+VIEWING_JOKE_RE = re.compile(
+    r'^(?:[«"][^»"\n]{1,80}[»"]\s*\?\s*){2,4}нет,\s+я\s+(?:смотрю|пересматриваю)\b',
+    re.IGNORECASE,
+)
+
+# Смена поля профиля в рамках промокампании сама по себе не событие.
+PROFILE_CHANGE_RE = re.compile(
+    r"\b(?:аккаунты?|профил[ьи])\b[^.!?]{0,80}\b(?:сменил|изменил|обновил)[аи]?\s+"
+    r"(?:сво[еёюй]\s+)?(?:местоположение|положение|статус|геолокацию|аватарку)\b",
     re.IGNORECASE,
 )
 
@@ -235,8 +252,10 @@ JUNK_PATTERNS = tuple(
 def _social_or_meme_hit(text: str) -> FilterHit | None:
     """Мем или светская хроника вместо новости."""
     lead = lead_sentence(text)
-    if MEME_RE.search(lead):
+    if MEME_RE.search(lead) or VIEWING_JOKE_RE.match(text):
         return FilterHit("filter.meme", "мем вместо новости", STOP_GROUP)
+    if PROFILE_CHANGE_RE.search(lead) and not EVENT_VERB_RE.search(lead):
+        return FilterHit("filter.social", "смена данных профиля в соцсетях", STOP_GROUP)
     if APPEARANCE_RE.search(lead) and not EVENT_VERB_RE.search(lead):
         return FilterHit("filter.social", "светская хроника вместо новости", STOP_GROUP)
     return None
