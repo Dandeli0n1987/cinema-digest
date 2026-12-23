@@ -9729,6 +9729,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/841"
     },
+    "842": {
+     "album": false,
+     "date": "2026-12-23",
+     "essay_candidate": false,
+     "first_line": "Умер Клинт Иствуд.",
+     "has_text": true,
+     "id": 842,
+     "needs_attention": false,
+     "published_at": "2026-12-23T03:05:34+00:00",
+     "reason": "в навигацию не идёт: память",
+     "rubric": null,
+     "status": "ignored",
+     "text_hash": "9bb6874a7eed30e8",
+     "text_len": 40,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/842"
+    },
     "87": {
      "album": false,
      "date": "2025-04-14",
