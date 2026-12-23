@@ -10,8 +10,7 @@
   из часов. Своего `schedule` у него больше нет: иначе опоздавший запуск
   публиковал бы дайджест в три часа ночи, и утренние часы видели бы
   «уже опубликовано».
-- Внешний cron (cron-job.org) после 04.12.2026 не присылает dispatch —
-  расписание от него больше не зависит.
+- Внешний cron в 09:53 с force=true не должен запускать публикацию.
 """
 
 from __future__ import annotations
@@ -67,6 +66,18 @@ class DigestTriggersTest(unittest.TestCase):
     def test_digest_is_callable(self):
         self.assertIn("workflow_call:", self.digest)
         self.assertIn("workflow_dispatch:", self.digest)
+
+    def test_legacy_forced_dispatch_skips_live_job_and_all_publishers_share_queue(self):
+        self.assertIn("if: ${{ !inputs.force || inputs.dry_run }}", self.digest)
+        self.assertIn("group: cinema-digest-publish", self.digest)
+        self.assertIn("cancel-in-progress: false", self.digest)
+
+    def test_never_publish_with_stale_cache_or_save_after_failed_restore(self):
+        self.assertNotIn("uses: actions/cache", self.digest)
+        for workflow in (self.digest, text(WORKFLOWS / "nav.yml")):
+            self.assertIn("steps.restore.outputs.ready == 'true'", workflow)
+            self.assertNotIn("--orphan state", workflow)
+        self.assertLess(self.digest.index("Сохранение состояния"), self.digest.index("Снимок источников"))
 
     def test_digest_reads_inputs_not_event_inputs(self):
         # workflow_call не заполняет github.event.inputs

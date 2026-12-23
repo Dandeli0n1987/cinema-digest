@@ -62,6 +62,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Навигация Киновестника")
     parser.add_argument("--dry-run", action="store_true", help="ничего не отправлять, показать тексты")
     parser.add_argument("--full-scan", action="store_true", help="пролистать канал целиком")
+    parser.add_argument("--initialize", action="store_true", help="создать оглавления для нового канала")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -84,6 +85,7 @@ def main(argv=None) -> int:
         state_file=Path(os.getenv("NAV_STATE_FILE", "").strip() or "nav_state.json"),
         dry_run=dry_run,
         full_scan=args.full_scan or env_flag("FULL_SCAN"),
+        initialize=args.initialize,
     )
     result = run_navigation(settings, config)
 

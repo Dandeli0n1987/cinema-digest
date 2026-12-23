@@ -99,17 +99,21 @@ jobs:
 
       # Состояние (nav_state.json) лежит в ветке state рядом с state.json дайджеста.
       - name: Восстановление состояния из ветки state
+        id: restore
         run: |
-          if ! git fetch --depth=1 origin state 2>/dev/null; then
-            echo "Ветки state ещё нет — навигация начнёт с чистого состояния"
-            exit 0
+          set -eu
+          if ! git fetch --depth=1 origin state ||
+             ! git show "FETCH_HEAD:nav_state.json" > "$RUNNER_TEMP/nav_state.json" ||
+             ! test -s "$RUNNER_TEMP/nav_state.json"; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "::warning::Нет nav_state.json, только предварительный просмотр"
+              exit 0
+            fi
+            echo "::error::Не удалось восстановить nav_state.json. Публикация остановлена."
+            exit 1
           fi
-          if git show "FETCH_HEAD:nav_state.json" > "$RUNNER_TEMP/nav_state.json" 2>/dev/null; then
-            mv "$RUNNER_TEMP/nav_state.json" nav_state.json
-            echo "nav_state.json взят из ветки state ($(wc -c < nav_state.json) байт)"
-          else
-            echo "nav_state.json в ветке state нет — начинаем с чистого состояния"
-          fi
+          mv "$RUNNER_TEMP/nav_state.json" nav_state.json
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Запуск навигации
         run: python nav.py
@@ -118,7 +122,7 @@ jobs:
       # запуск упал на середине, номера уже созданных оглавлений всё равно нужно
       # запомнить, иначе следующий запуск создаст их заново.
       - name: Сохранение состояния в ветку state
-        if: always() && env.DRY_RUN != 'true'
+        if: always() && steps.restore.outputs.ready == 'true' && env.DRY_RUN != 'true'
         run: |
           if [ ! -s nav_state.json ]; then
             echo "nav_state.json пустой или не создан — сохранять нечего"
@@ -138,7 +142,8 @@ jobs:
             if git fetch -q --depth=1 origin state 2>/dev/null; then
               git checkout -q -b state FETCH_HEAD
             else
-              git checkout -q --orphan state
+              sleep $((attempt * 5))
+              continue
             fi
             cp "$RUNNER_TEMP/nav_state.json" nav_state.json
             git add nav_state.json
@@ -160,7 +165,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Алерт при падении
-        if: failure()
+        if: failure() && env.DRY_RUN != 'true'
         run: |
           if [ -z "$TELEGRAM_ADMIN_CHAT_ID" ]; then
             echo "TELEGRAM_ADMIN_CHAT_ID не задан, алерт пропущен"

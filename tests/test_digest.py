@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as m  # noqa: E402
-from digest import compose as compose_mod, state as state_mod  # noqa: E402
+from digest import compose as compose_mod, pipeline, state as state_mod  # noqa: E402
 
 NOW = dt.datetime(2026, 11, 11, 10, 0, tzinfo=m.MSK)
 
@@ -36,6 +36,31 @@ def make_cfg(**overrides):
 
 def cluster(text, score, channel="a", sources=None):
     return {"text": text, "channel": channel, "sources": sources or [channel], "score": score}
+
+
+class RepeatedDispatchTests(unittest.TestCase):
+    def test_0953_force_cannot_resend_after_clock(self):
+        cfg = make_cfg(force=True, dry_run=False)
+        with mock.patch.object(state_mod, "load_state", return_value={"last_post_date": NOW.date().isoformat()}), \
+                mock.patch.object(pipeline, "load_previous_news", side_effect=AssertionError("повторная сборка")), \
+                mock.patch.object(pipeline, "send_to_telegram") as send:
+            self.assertEqual(pipeline.run_daily(cfg, NOW), 0)
+            send.assert_not_called()
+
+    def test_force_still_allows_preview_of_today(self):
+        cfg = make_cfg(force=True, dry_run=True)
+        with mock.patch.object(pipeline, "already_posted", return_value=True), \
+                mock.patch.object(pipeline, "load_previous_news", side_effect=StopIteration), \
+                mock.patch.object(pipeline, "send_to_telegram") as send:
+            with self.assertRaises(StopIteration):
+                pipeline.run_daily(cfg, NOW)
+            send.assert_not_called()
+
+    def test_weekly_force_cannot_resend(self):
+        cfg = make_cfg(force=True, dry_run=False)
+        with mock.patch.object(pipeline, "load_state", return_value={"weekly_post_date": NOW.date().isoformat()}), \
+                mock.patch.object(pipeline, "load_archive", side_effect=AssertionError("повторная сборка")):
+            self.assertEqual(pipeline.run_weekly(cfg, NOW.date()), 0)
 
 
 class StopWordsTest(unittest.TestCase):

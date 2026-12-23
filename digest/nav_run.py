@@ -43,6 +43,7 @@ class NavSettings:
     dry_run: bool = False
     full_scan: bool = False
     pause: float = 1.0
+    initialize: bool = False
 
     @property
     def chat_id(self) -> str:
@@ -80,12 +81,34 @@ def new_channel_state() -> dict:
 
 
 def load_state(path: Path) -> dict:
-    if path.exists() and path.stat().st_size:
+    try:
         state = json.loads(path.read_text(encoding="utf-8"))
-        if state.get("version") == STATE_VERSION:
-            return state
-        LOG.warning("Навигация: nav_state.json неизвестной версии %s, начинаю с чистого состояния", state.get("version"))
-    return {"version": STATE_VERSION, "channels": {}}
+    except FileNotFoundError:
+        return {"version": STATE_VERSION, "channels": {}}
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Навигация: не удалось прочитать nav_state.json ({path})") from exc
+    if (not isinstance(state, dict) or state.get("version") != STATE_VERSION
+            or not isinstance(state.get("channels"), dict)):
+        raise SystemExit("Навигация: неизвестная версия или структура nav_state.json")
+    return state
+
+
+def _check_messages(chan: dict, config: dict) -> None:
+    """Перед первой правкой проверяем номера всех оглавлений и закрепа."""
+    try:
+        messages = chan["messages"]
+        ids = [messages["pin"]]
+        for index in config["indexes"]:
+            title = index["title"]
+            parts = messages["indexes"][title]
+            hashes = chan["hashes"]["indexes"][title]
+            if not isinstance(parts, list) or not parts or not isinstance(hashes, list) or len(parts) != len(hashes):
+                raise ValueError(title)
+            ids.extend(parts)
+        if any(type(i) is not int or i <= 0 for i in ids) or len(ids) != len(set(ids)):
+            raise ValueError("неверные номера сообщений")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SystemExit("Навигация: повреждены данные оглавлений или закрепа в nav_state.json") from exc
 
 
 def save_state(path: Path, state: dict) -> None:
@@ -266,7 +289,16 @@ def _notify_admin(run: _Run, built: dict, now: dt.datetime) -> None:
 def run_navigation(settings: NavSettings, config: dict, now: dt.datetime | None = None) -> NavResult:
     """Один проход: чтение канала → разбор → оглавления → закреп → состояние."""
     state = load_state(settings.state_file)
-    chan = state["channels"].setdefault(settings.channel, new_channel_state())
+    channels = state["channels"]
+    if not settings.dry_run:
+        if settings.channel in channels:
+            _check_messages(channels[settings.channel], config)
+        elif not settings.initialize:
+            raise SystemExit(f"Навигация: восстановите nav_state.json для @{settings.channel}. "
+                             "Только для нового канала укажите --initialize.")
+        elif any(name.casefold() == settings.channel.casefold() for name in channels):
+            raise SystemExit("Навигация: проверьте регистр имени канала в nav_state.json")
+    chan = channels.setdefault(settings.channel, new_channel_state())
     records = chan["posts"]
     now = (now or dt.datetime.now(dt.timezone.utc)).replace(microsecond=0)
     publisher = None if settings.dry_run else Publisher(settings.token or "", settings.chat_id, pause=settings.pause)

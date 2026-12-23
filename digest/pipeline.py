@@ -114,7 +114,7 @@ def log_run_summary(timer, record, news, celebrities, premieres, sent: bool) -> 
 def run_weekly(cfg, today: dt.date) -> int:
     """«Главное за неделю»: лучшие новости дневных постов за 7 дней из архива."""
     state = load_state(cfg)
-    if not cfg.force and weekly_already_posted(state, today):
+    if not (cfg.dry_run and cfg.force) and weekly_already_posted(state, today):
         LOG.info("«Главное за неделю» за %s уже опубликовано, выходим", today)
         return 0
 
@@ -174,6 +174,12 @@ def run_daily(cfg: Config, now: dt.datetime | None = None, explain: bool = False
     today = now.date()
     explain_on = explain or os.getenv("EXPLAIN", "").strip().lower() in {"1", "true", "yes", "on"}
 
+    # Внешний cron присылает force=true и после штатной отправки в чат.
+    # Повторно собрать выпуск за сегодня можно только для просмотра.
+    if not (cfg.dry_run and cfg.force) and already_posted(cfg, today):
+        LOG.info("Дайджест за %s уже отправлен, выходим", today)
+        return 0
+
     health = HealthCollector()
     LOG.addHandler(health)
 
@@ -181,10 +187,6 @@ def run_daily(cfg: Config, now: dt.datetime | None = None, explain: bool = False
         LOG.warning(
             "ALLOWED_USER_IDS не задан: новостью станет любое сообщение из чата длиннее 10 символов"
         )
-
-    if not cfg.force and already_posted(cfg, today):
-        LOG.info("Дайджест за %s уже опубликован, выходим", today)
-        return 0
 
     LOG.info("Собираем дайджест за %s", today)
     timer = StageTimer()
@@ -369,8 +371,8 @@ def run_daily(cfg: Config, now: dt.datetime | None = None, explain: bool = False
 
     timer.mark("публикация и архив")
     message_id = send_to_telegram(cfg, text, collage)
-    ack_updates(cfg, next_offset)
     state = mark_posted(cfg, today, final_news, health_record=record)
+    ack_updates(cfg, next_offset)
     append_post(
         build_record(
             cfg,

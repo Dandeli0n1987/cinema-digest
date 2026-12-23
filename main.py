@@ -4,7 +4,7 @@
 Запуск:
     python main.py            # обычный запуск
     python main.py --dry-run  # собрать и показать текст, ничего не публикуя
-    python main.py --force    # опубликовать, даже если сегодня уже публиковали
+    python main.py --dry-run --force    # проверить уже отправленный выпуск
     python main.py --weekly   # рубрика «Главное за неделю» из архива постов
     python main.py --explain  # dry-run + JSON-отчёт о каждом кандидате отбора
 
@@ -50,7 +50,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Ежедневный кино-дайджест")
     parser.add_argument("--dry-run", action="store_true", help="не публиковать")
     parser.add_argument(
-        "--force", action="store_true", help="публиковать, даже если сегодня уже было"
+        "--force", action="store_true", help="в dry-run собрать даже уже отправленный выпуск"
     )
     parser.add_argument(
         "--weekly", action="store_true", help="«Главное за неделю» вместо дневного дайджеста"

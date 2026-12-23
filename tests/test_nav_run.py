@@ -143,6 +143,7 @@ class NavRunTestCase(unittest.TestCase):
         return nav_run.NavSettings(**defaults)
 
     def run_nav(self, config=None, **kwargs):
+        kwargs.setdefault("initialize", not self.state_file.exists() and not kwargs.get("dry_run"))
         with self.assertLogs("cinema-digest", "INFO") as logs:
             result = nav_run.run_navigation(self.settings(**kwargs), config or self.config, now=NOW)
         self.logs = logs.output
@@ -371,6 +372,38 @@ class BrokenChannelTests(NavRunTestCase):
 
 
 class ChannelStateTests(NavRunTestCase):
+    def test_live_run_without_state_refuses_before_telegram(self):
+        with self.assertRaisesRegex(SystemExit, "nav_state"):
+            nav_run.run_navigation(self.settings(), self.config, now=NOW)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(self.telegram.calls, [])
+
+    def test_bad_state_never_recreates_live_navigation(self):
+        self.run_nav()
+        original = self.state()
+        self.telegram.calls.clear()
+        for damage in ("empty", "json", "version", "channel", "indexes", "pin", "duplicate"):
+            with self.subTest(damage=damage):
+                chan = json.loads(json.dumps(original))
+                data = {"version": 1, "channels": {"vestnikkino": chan}}
+                messages = chan["messages"]
+                if damage == "version":
+                    data["version"] = 999
+                elif damage == "channel":
+                    data["channels"] = {"other": chan}
+                elif damage == "indexes":
+                    messages["indexes"].popitem()
+                elif damage == "pin":
+                    messages["pin"] = None
+                elif damage == "duplicate":
+                    messages["pin"] = next(iter(messages["indexes"].values()))[0]
+                raw = {"empty": "", "json": "{"}.get(damage, json.dumps(data))
+                self.state_file.write_text(raw, encoding="utf-8")
+                with self.assertRaisesRegex(SystemExit, "nav_state"):
+                    nav_run.run_navigation(self.settings(), self.config, now=NOW)
+                self.assertEqual(self.telegram.calls, [])
+                self.assertEqual(self.state_file.read_text(encoding="utf-8"), raw)
+
     def test_state_of_another_channel_is_separate(self):
         self.run_nav()
         raw = json.loads(self.state_file.read_text(encoding="utf-8"))

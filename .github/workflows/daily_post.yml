@@ -1,14 +1,12 @@
 name: Daily Cinema Digest
 
-# Обычный запуск — из «Digest Clock» (digest_clock.yml): GitHub schedule
-# опаздывает на 7–17 часов, а внешний cron-job.org после 04.12 не присылает
-# workflow_dispatch. Часы ждут окно 09:45 МСК и зовут этот workflow через
-# workflow_call. Ручной запуск — workflow_dispatch (force/dry_run/weekly).
+# Часы ждут 09:45 МСК и вызывают этот workflow через workflow_call.
+# Старый cron-job.org вызывает workflow_dispatch с force=true в 09:53.
 on:
   workflow_dispatch:
     inputs:
       force:
-        description: 'Опубликовать, даже если сегодня уже было'
+        description: 'Повторная сборка только для dry_run. Без dry_run запуск пропускается'
         type: boolean
         default: false
       dry_run:
@@ -44,6 +42,11 @@ permissions:
 
 jobs:
   publish_digest:
+    if: ${{ !inputs.force || inputs.dry_run }}
+    # Общая очередь для часов и прямых запусков, включая восстановление и запись state.
+    concurrency:
+      group: cinema-digest-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -122,53 +125,34 @@ jobs:
           HEALTHCHECK_URL: ''
         run: python -m unittest discover -s tests -v
 
-      # Состояние (state.json) и архив постов (archive.jsonl) хранятся в отдельной
-      # ветке state: кэш Actions может исчезнуть, а ветка — нет. Кэш оставлен как
-      # резерв: из него файлы берутся, только если в ветке их ещё нет.
-      - name: Восстановление состояния (резерв из кэша)
-        uses: actions/cache@v6
-        with:
-          path: |
-            state.json
-            archive.jsonl
-          key: digest-state-${{ github.run_id }}
-          restore-keys: |
-            digest-state-
-
+      # Устаревший кэш не подтверждает, что за сегодня ещё не отправляли.
       - name: Восстановление состояния из ветки state
+        id: restore
         run: |
-          if ! git fetch --depth=1 origin state 2>/dev/null; then
-            echo "Ветки state ещё нет — используем кэш, если он есть"
-            exit 0
-          fi
+          set -eu
+          git fetch --depth=1 origin state
           for file in state.json archive.jsonl; do
-            if git show "FETCH_HEAD:$file" > "$RUNNER_TEMP/$file" 2>/dev/null; then
-              mv "$RUNNER_TEMP/$file" "$file"
-              echo "$file взят из ветки state ($(wc -c < "$file") байт)"
-            else
-              echo "$file в ветке state нет — используем кэш, если он есть"
-            fi
+            git show "FETCH_HEAD:$file" > "$RUNNER_TEMP/$file"
+            test -s "$RUNNER_TEMP/$file"
+            mv "$RUNNER_TEMP/$file" "$file"
           done
+          python - <<'PY'
+          import datetime, json, pathlib
+          state = json.loads(pathlib.Path("state.json").read_text(encoding="utf-8"))
+          datetime.date.fromisoformat(state["last_post_date"])
+          if "weekly_post_date" in state:
+              datetime.date.fromisoformat(state["weekly_post_date"])
+          PY
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Запуск скрипта
         run: python main.py
         env:
           SNAPSHOT_DIR: snapshot
 
-      # Что бот видел в этом запуске: страницы каналов, RSS и канала дайджеста.
-      # Если пост вышел слабым — снимок превращается в регрессионный тест:
-      #   python tools/snapshot.py --from-run <id запуска>
-      - name: Снимок источников
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: snapshot-${{ github.run_id }}
-          path: snapshot/
-          if-no-files-found: ignore
-          retention-days: 30
-
+      # Даже при ошибке после отправки сохраняем отметку даты до загрузки снимка.
       - name: Сохранение состояния в ветку state
-        if: success() && env.DRY_RUN != 'true'
+        if: always() && steps.restore.outputs.ready == 'true' && env.DRY_RUN != 'true'
         run: |
           if [ ! -s state.json ]; then
             echo "state.json пустой — сохранять нечего"
@@ -190,7 +174,8 @@ jobs:
             if git fetch -q --depth=1 origin state 2>/dev/null; then
               git checkout -q -b state FETCH_HEAD
             else
-              git checkout -q --orphan state
+              sleep $((attempt * 5))
+              continue
             fi
             cp "$RUNNER_TEMP/state.json" state.json
             git add state.json
@@ -215,8 +200,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Снимок источников
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshot-${{ github.run_id }}
+          path: snapshot/
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Алерт при падении
-        if: failure()
+        if: failure() && env.DRY_RUN != 'true'
         run: |
           if [ -z "$TELEGRAM_ADMIN_CHAT_ID" ]; then
             echo "TELEGRAM_ADMIN_CHAT_ID не задан, алерт пропущен"
@@ -225,11 +220,11 @@ jobs:
           curl -sS -o /dev/null -X POST \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_ADMIN_CHAT_ID}" \
-            --data-urlencode "text=❌ Дайджест не вышел. Лог: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            --data-urlencode "text=❌ Ошибка запуска дайджеста. Перед повтором проверьте чат и state. Лог: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
             || true
 
       - name: Пинг healthchecks.io
-        if: success()
+        if: success() && env.DRY_RUN != 'true'
         run: |
           if [ -n "$HEALTHCHECK_URL" ]; then
             curl -fsS -m 10 --retry 3 "$HEALTHCHECK_URL" || true
