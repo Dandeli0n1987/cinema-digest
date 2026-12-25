@@ -18,7 +18,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ..text import lead_sentence
+from ..text import QUOTED_TITLE_RE, lead_sentence, second_sentence, without_urls
+from .themes import has_site_review
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ FILTER_RULES = (
     "filter.social",
     "filter.interview_roundup",
     "filter.roundup",
+    "filter.ranking",
     "filter.enumeration",
     "filter.game",
     "filter.not_cinema",
@@ -136,6 +138,60 @@ ROUNDUP_START_RE = re.compile(
     r"^(?:дайджест|итоги|подборка|главное за|трейлеры недели|лучшее за)\b",
     re.IGNORECASE,
 )
+
+# Рейтинг нескольких работ, а не оценка одной. Слова внутри названий
+# пропускаем. «Вошёл в топ-10 по сборам» само по себе остаётся новостью.
+RANKED_ITEMS = (
+    r"(?:(?:мульт)?фильм(?:ы|ов)|сериал(?:ы|ов)|картин(?:ы)?|телешоу|шоу|"
+    r"акт[её]р(?:ы|ов)|актрис(?:ы)?|режисс[её]р(?:ы|ов)|эпизод(?:ы|ов))\b"
+)
+RANKING_RE = re.compile(
+    r"\b(?:анти[- ]?топ|антирейтинг)\b|"
+    r"\bтоп(?:[\s‐‑–—-]*\d{1,3})?\b\s+(?:из\s+)?"
+    rf"(?:{RANKED_ITEMS}|лучших\b|худших\b|самых\b)|"
+    r"\b(?:лучш(?:ие|их)|худш(?:ие|их)|самы[ех]\s+(?:популярн|ожидаем|трендов|кассов)\w*)"
+    rf"\s+(?:\w+\s+){{0,2}}{RANKED_ITEMS}|"
+    rf"\bрейтинг\s+(?:\d+\s+)?(?:{RANKED_ITEMS}|проект(?:а|ов)\b)|"
+    r"\b(?:десятка|пят[её]рка)\s+года\b|"
+    r"\b(?:лучшие|худшие)\s+за\s+год\b",
+    re.IGNORECASE,
+)
+RANKING_INTRO_RE = re.compile(
+    r"^рейтинг\b|\b(?:самым популярным|лучшим|худшим)\b.{0,60}\b(?:по версии|года)\b",
+    re.IGNORECASE,
+)
+CHART_ENTRY_RE = re.compile(
+    r"\b(?:вош[её]л|вошла|попал[ао]?|поднял[ао]?сь|возглавил[ао]?)\b.{0,30}\bтоп\b",
+    re.IGNORECASE,
+)
+# «Стриминги отменили десять сериалов в 2026 году» — годовой обзор.
+# Не путать с объявлением одной платформы об одновременной отмене проектов.
+YEAR_RECAP_RE = re.compile(
+    r"(?:\b(?:стриминги|онлайн-кинотеатры|студии)\b.{0,35}\b(?:отменили|закрыли)\s+"
+    r"(?:\d+|десять|пять|двадцать)\s+(?:\w+\s+)?(?:сериалов|фильмов|проектов)\b|"
+    r"^\d+\s+(?:сериалов|фильмов|проектов),?\s+которые\b.{0,25}\b(?:закрыли|отменили)\b)"
+    r".{0,40}\b(?:за|в)\s+(?:20\d\d|этом|уходящем|прошедшем)\s+году?\b",
+    re.IGNORECASE,
+)
+NUMBERED_ITEM_RE = re.compile(r"(?<!\S)([123])[.)]\s+(?=\S)")
+
+
+def _is_ranking(text: str) -> bool:
+    lead = QUOTED_TITLE_RE.sub("«…»", lead_sentence(text))
+    if YEAR_RECAP_RE.search(lead):
+        return True
+    match = RANKING_RE.search(lead)
+    if not match:
+        # Короткий заголовок «Рейтинг Marvel». Не проверяем справку
+        # после самостоятельных новостей о релизах, трейлерах или кассе.
+        if not RANKING_INTRO_RE.search(lead):
+            return False
+        second = QUOTED_TITLE_RE.sub("«…»", second_sentence(text))
+        return bool(RANKING_RE.search(second) or re.search(r"\bитоги 20\d\d года\b", second, re.I))
+    if CHART_ENTRY_RE.search(lead) and re.search(r"\b(?:кассов|сбор|просмотр|прокат)\w*", lead, re.I):
+        return False
+    # «В фильме снимутся лучшие актёры» не является рейтингом.
+    return not re.search(r"\b(?:снимутся|сыграют|собрались|снялись)\b", lead[:match.start()], re.I)
 
 
 # Мем и светская хроника: лексика кинематографическая, а события в посте нет.
@@ -304,6 +360,14 @@ def _low_value_hit(text: str) -> FilterHit | None:
         return FilterHit(
             "filter.roundup", "подборка/дайджест вместо новости", STOP_GROUP
         )
+    if _is_ranking(text):
+        return FilterHit(
+            "filter.ranking", "рейтинг или итоговая подборка вместо новости", STOP_GROUP
+        )
+    if "123" in "".join(NUMBERED_ITEM_RE.findall(without_urls(text))):
+        return FilterHit(
+            "filter.enumeration", "нумерованный список вместо новости", STOP_GROUP
+        )
     markers = FACT_MARKER_RE.findall(text)
     if len(markers) >= 3:
         return FilterHit(
@@ -342,6 +406,10 @@ def game_news_reason(text: str) -> str | None:
 def _not_cinema_hit(text: str) -> FilterHit | None:
     """Нет ни одного кино-признака — пост не про кино."""
     if CINEMA_TOPIC_RE.search(text):
+        return None
+    # Одного Metacritic недостаточно: там также оценивают игры и музыку.
+    lead = lead_sentence(text)
+    if has_site_review(lead, film_only=True):
         return None
     return FilterHit("filter.not_cinema", "не про кино", NOT_CINEMA_GROUP)
 

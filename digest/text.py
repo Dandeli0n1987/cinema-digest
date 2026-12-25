@@ -29,7 +29,8 @@ TOKEN_RE = re.compile(r"[а-яёa-z0-9]{4,}")
 
 QUOTE_RE = re.compile(r"«([^»]{2,})»")
 QUOTED_TITLE_RE = re.compile(r'«[^»]+»|"[^"\n]+"|“[^”]+”|„[^“]+“')
-REVIEW_SITE_PATTERN = r"Rotten Tomatoes|Metacritic|\bIMDb\b"
+FILM_REVIEW_SITE_PATTERN = r"Rotten Tomatoes|\bIMDb\b"
+REVIEW_SITE_PATTERN = rf"{FILM_REVIEW_SITE_PATTERN}|Metacritic"
 REVIEW_SITE_RE = re.compile(REVIEW_SITE_PATTERN, re.IGNORECASE)
 
 

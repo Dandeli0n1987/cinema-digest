@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 
 from ..constants import REPRINT_SOURCES
-from ..text import REVIEW_SITE_PATTERN, lead_sentence, second_sentence
+from ..text import FILM_REVIEW_SITE_PATTERN, REVIEW_SITE_RE, lead_sentence, second_sentence
 from .voices import independent_voices
 
 
@@ -162,8 +162,41 @@ DIRECTOR_RE = re.compile(
 # Реакция критиков и деньги — то, ради чего читают канал: «53% на Rotten
 # Tomatoes», «собрал 14,5 млн в первый день». Весят как трейлер (12.11:
 # «Как ограбить банк» с весом 1.0 уступил вирусному мнению Грилло).
+# Упоминание площадки в календаре, списке или карточке фильма не оценка.
+# Год, номер серии и «топ-10» тоже не являются баллами.
+FILM_REVIEW_SITE_RE = re.compile(FILM_REVIEW_SITE_PATTERN, re.IGNORECASE)
+SITE_SCORE_RE = re.compile(
+    r"\b(?:оценк[аиу]|отзыв\w*|рецензи\w*|свежест\w*)\b|"
+    r"\b\d{1,3}(?:[.,]\d+)?\s*(?:балл\w*|(?:/|из)\s*(?:10|100)\b)|"
+    r"\b\d[.,]\d{1,2}\b(?!\s*(?:млн|млрд|тыс|миллион|миллиард))",
+    re.IGNORECASE,
+)
+PERCENT_BEFORE_SITE_RE = re.compile(
+    r"\b\d{1,3}\s*%\s*(?:\w+\s+){0,2}(?:на|по версии|от)\s*$", re.IGNORECASE
+)
+SCORE_AFTER_SITE_RE = re.compile(
+    r"^\s*(?:[:—–-]\s*(?!1[.)])(?:100|\d{1,2})\b(?=\s*([.,;!?]|$))|"
+    r"(?:у\s+\S+\s+)?(?:[:—–-]\s*)?\d{1,3}\s*%)", re.IGNORECASE
+)
+SITE_FORECAST_RE = re.compile(r"\bесли\b.{0,80}\b(?:будет|получит)\b", re.IGNORECASE)
+
+
+def has_site_review(lead: str, *, film_only: bool = False) -> bool:
+    """В одном предложении указаны и агрегатор, и оценка работы."""
+    site = (FILM_REVIEW_SITE_RE if film_only else REVIEW_SITE_RE).search(lead)
+    if not site or SITE_FORECAST_RE.search(lead):
+        return False
+    # Проценты привязываем к площадке: «бюджет вырос на 25%» не оценка.
+    return bool(
+        SITE_SCORE_RE.search(lead)
+        or PERCENT_BEFORE_SITE_RE.search(lead[:site.start()])
+        or SCORE_AFTER_SITE_RE.match(lead[site.end():])
+    )
+
+
+CRITIC_PATTERN = r"\bсвежест\w*|оценк\w* критик|рецензи\w*"
 RECEPTION_RE = re.compile(
-    rf"{REVIEW_SITE_PATTERN}|\bсвежест\w*|оценк\w* критик|рецензи\w*|"
+    rf"{CRITIC_PATTERN}|"
     r"\bотзыв\w*|"
     r"\bкассов\w*|\bсбор(?:ы|ов|ам|ах)\b|\bсобрал[аои]?\b|\bзаработал\w*",
     re.IGNORECASE,
@@ -420,10 +453,11 @@ BOX_OFFICE_RE = re.compile(
 
 # Рецензии для недельного итога: «отзывы» и «касса» сюда не входят —
 # в недельном выпуске касса это факт (1.4), а не мнение.
-WEEKLY_CRITICS_RE = re.compile(
-    rf"{REVIEW_SITE_PATTERN}|свежест\w*|оценк\w* критик|рецензи\w*",
-    re.IGNORECASE,
-)
+WEEKLY_CRITICS_RE = re.compile(CRITIC_PATTERN, re.IGNORECASE)
+
+
+def _critics_review(lead: str) -> bool:
+    return bool(WEEKLY_CRITICS_RE.search(lead) or has_site_review(lead))
 
 
 def theme_lead(text: str) -> str:
@@ -505,9 +539,8 @@ def base_rating(text: str) -> ThemeVerdict:
             "theme.opinion.lead", MINOR_THEME, "мнение → тема 0.5",
             "в первом предложении кто-то высказал мнение",
         )
-    if EVAL_OPINION_RE.search(lead) and not (
-        RECEPTION_RE.search(lead) or CRITICS_RE.search(lead)
-    ):
+    reception = RECEPTION_RE.search(lead) or has_site_review(lead)
+    if EVAL_OPINION_RE.search(lead) and not (reception or CRITICS_RE.search(lead)):
         # «Оценил(а) …» — мнение, если это не рецензия: критики оценивают
         # фильм на свежесть и кассу, и это реакция, а не чьё-то мнение.
         return _verdict(
@@ -585,7 +618,7 @@ def base_rating(text: str) -> ThemeVerdict:
             "theme.minor", MINOR_THEME, "минор → тема 0.5",
             "кастинг, кадры, интервью или другое рутинное событие",
         )
-    if CASTING_HINT_RE.search(text) and not RECEPTION_RE.search(lead):
+    if CASTING_HINT_RE.search(text) and not reception:
         # Актёра назвали не в первом предложении: «…появится Кейт Бишоп.
         # Героиню вновь сыграла Хейли Стайнфелд» — это кастинг, а не событие.
         # Рецензии и кассу не трогаем: там «в исполнении роли» — обычный
@@ -594,7 +627,7 @@ def base_rating(text: str) -> ThemeVerdict:
             "theme.casting.hint", MINOR_THEME, "кастинг во втором предложении → тема 0.5",
             "подбор актёра описан вне первого предложения",
         )
-    if RECEPTION_RE.search(lead):
+    if reception:
         return _verdict(
             "theme.reception", TRAILER_THEME, "рецензия или касса → тема 1.4",
             "реакция критиков, сборы или касса",
@@ -604,7 +637,7 @@ def base_rating(text: str) -> ThemeVerdict:
     critics = CRITICS_RE.search(lead)
     if (critics or INTERVIEW_RE.search(text)) and not FACT_LEAD_RE.search(lead):
         second = second_sentence(text)
-        if critics and WEEKLY_CRITICS_RE.search(second):
+        if critics and _critics_review(second):
             return _verdict(
                 "theme.reception.critics", TRAILER_THEME, "рецензия → тема 1.4",
                 "в начале речь о критиках, во втором предложении оценки или рецензии",
@@ -757,8 +790,8 @@ def week_rating(text: str) -> ThemeVerdict:
     событие. Касса и сборы остаются 1.4 — это факт.
     """
     base = base_rating(text)
-    if base.theme == TRAILER_THEME and (
-        "theme.reception.critics" in base.rules or WEEKLY_CRITICS_RE.search(theme_lead(text))
+    if "theme.reception.critics" in base.rules or (
+        "theme.reception" in base.rules and _critics_review(theme_lead(text))
     ):
         hit = RuleHit(
             rule="weekly.critics", effect="рецензии в недельном итоге → тема 1.2",

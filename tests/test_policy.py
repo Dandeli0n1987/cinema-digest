@@ -75,6 +75,43 @@ BASE_CASES = (
 
 
 class BaseRuleTest(unittest.TestCase):
+    def test_review_site_alone_is_not_a_review(self):
+        for text in (
+            "«Убить Джеки» и «Тринити» вошли в топ-10 худших телешоу согласно Metacritic.",
+            "На IMDb появилась страница «Дюны 3».",
+            "Rotten Tomatoes опубликовал календарь премьер 2027 года.",
+            "Критики приехали на фестиваль. Программу разместили на IMDb.",
+            "По данным IMDb, бюджет фильма вырос на 25%.",
+            "По данным IMDb, бюджет фильма составил 1,5 млн долларов.",
+            "10 самых популярных фильмов 2026 года на портале IMDb: 1. «Маяк» 2. «Дюна»",
+            "Посещаемость IMDb выросла на 25%.",
+            "Если у «Мстителей» будет 40% на Rotten Tomatoes, зрители удивятся.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_rating(text).theme, NEUTRAL_THEME)
+                self.assertEqual(week_rating(text).theme, NEUTRAL_THEME)
+        self.assertEqual(week_rating("Трейлер фильма появился на IMDb.").theme, TRAILER_THEME)
+        self.assertEqual(week_rating("«Дюна» собрала 100 млн долларов по данным IMDb.").theme,
+                         TRAILER_THEME)
+
+    def test_actual_scores_still_count_as_reviews(self):
+        for text in (
+            "«Дюна» получила 53% на Rotten Tomatoes.",
+            "«Дюна» с бюджетом 100 млн получила 83% на Rotten Tomatoes.",
+            "У хоррора на Rotten Tomatoes — 87% положительных оценок.",
+            "«Вервульф» получил 67 баллов на Metacritic.",
+            "Первые оценки «Маяка» на Metacritic.",
+            "Metacritic: 74/100 у фильма «Маяк».",
+            "У фильма «Маяк» на Metacritic — 74.",
+            "Критики оценили фильм на 87% на Rotten Tomatoes.",
+            "Четвёртая серия «Перси Джексона» получила оценку 9,1 на IMDB.",
+            "На IMDb у сериала 8.4 из 10.",
+            "Критики хвалят новый фильм. У него на Metacritic 75 баллов.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_rating(text).theme, TRAILER_THEME)
+                self.assertEqual(week_rating(text).theme, WEEKLY_CRITICS_THEME)
+
     def test_second_sentence_only_clarifies_the_lead(self):
         interview = " В интервью режиссёр рассказал, что волновался."
         rating = " У фильма 77% на Rotten Tomatoes."
