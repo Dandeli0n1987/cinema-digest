@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 
 from ..constants import REPRINT_SOURCES
-from ..text import lead_sentence
+from ..text import REVIEW_SITE_PATTERN, lead_sentence
 from .voices import independent_voices
 
 
@@ -154,7 +154,7 @@ DIRECTOR_RE = re.compile(
 # Tomatoes», «собрал 14,5 млн в первый день». Весят как трейлер (12.11:
 # «Как ограбить банк» с весом 1.0 уступил вирусному мнению Грилло).
 RECEPTION_RE = re.compile(
-    r"Rotten Tomatoes|Metacritic|\bIMDb\b|\bсвежест\w*|оценк\w* критик|рецензи\w*|"
+    rf"{REVIEW_SITE_PATTERN}|\bсвежест\w*|оценк\w* критик|рецензи\w*|"
     r"\bотзыв\w*|"
     r"\bкассов\w*|\bсбор(?:ы|ов|ам|ах)\b|\bсобрал\w*|\bзаработал\w*",
     re.IGNORECASE,
@@ -405,7 +405,7 @@ BOX_OFFICE_RE = re.compile(
 # Рецензии для недельного итога: «отзывы» и «касса» сюда не входят —
 # в недельном выпуске касса это факт (1.4), а не мнение.
 WEEKLY_CRITICS_RE = re.compile(
-    r"Rotten Tomatoes|Metacritic|\bIMDb\b|свежест\w*|оценк\w* критик|рецензи\w*",
+    rf"{REVIEW_SITE_PATTERN}|свежест\w*|оценк\w* критик|рецензи\w*",
     re.IGNORECASE,
 )
 

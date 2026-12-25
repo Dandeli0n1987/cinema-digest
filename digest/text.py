@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 import urllib.parse
+from functools import lru_cache
 
 
 STOP_WORDS = frozenset(
@@ -27,6 +28,9 @@ TOKEN_RE = re.compile(r"[а-яёa-z0-9]{4,}")
 
 
 QUOTE_RE = re.compile(r"«([^»]{2,})»")
+QUOTED_TITLE_RE = re.compile(r'«[^»]+»|"[^"\n]+"|“[^”]+”|„[^“]+“')
+REVIEW_SITE_PATTERN = r"Rotten Tomatoes|Metacritic|\bIMDb\b"
+REVIEW_SITE_RE = re.compile(REVIEW_SITE_PATTERN, re.IGNORECASE)
 
 
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -155,7 +159,7 @@ def stem_token(word: str) -> str:
 
 # Названия короче четырёх букв («Тор») тоже значимы, поэтому для
 # «ёлочек» — свой токен и основа от трёх букв: «дюна/дюны/дюной» → «дюн».
-QUOTE_TOKEN_RE = re.compile(r"[а-яёa-z0-9]{2,}")
+QUOTE_TOKEN_RE = re.compile(r"[а-яёa-z0-9]{2,}|\d")
 
 
 def quote_stem_token(word: str) -> str:
@@ -232,6 +236,34 @@ def lead_words(text: str, limit: int = 14) -> set[str]:
     return set(words[:limit])
 
 
+@lru_cache(maxsize=1024)
+def _title_info(text: str) -> tuple[frozenset[str], bool]:
+    """Названия и площадка оценок в первом предложении без URL."""
+    lead = lead_sentence(text)
+    titles = {quote_key(quoted) for quoted in QUOTED_TITLE_RE.findall(lead)}
+    titles.discard("")
+    return frozenset(titles), bool(REVIEW_SITE_RE.search(lead))
+
+
+def lead_titles(text: str) -> set[str]:
+    return set(_title_info(text)[0])
+
+
+def different_titles(a: str, b: str) -> bool:
+    """Когда явные названия надёжнее совпавших слов или имён."""
+    titles_a, site_a = _title_info(a)
+    titles_b, site_b = _title_info(b)
+    if len(titles_a) != 1 or len(titles_b) != 1 or titles_a == titles_b:
+        return False
+    # Два обзора могут совпадать вплоть до баллов и названий агрегаторов.
+    if site_a and site_b:
+        return True
+    # «Дюна 2» и «Дюна 3»: обычная токенизация теряет короткие числа.
+    name_a, _, part_a = next(iter(titles_a)).rpartition(" ")
+    name_b, _, part_b = next(iter(titles_b)).rpartition(" ")
+    return bool(name_a and name_a == name_b and part_a.isdigit() and part_b.isdigit())
+
+
 def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str | None:
     """Возвращает описание похожести или None."""
     words_a = clean_words(text)
@@ -243,6 +275,8 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
     lead_a = lead_words(text)
 
     for existing in existing_texts:
+        if different_titles(text, existing):
+            continue
         words_b = clean_words(existing)
         if not words_b:
             continue
@@ -269,6 +303,12 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
         shared_lead = lead_a & lead_b
         smallest = min(len(lead_a), len(lead_b))
         if len(shared_lead) >= 3 and smallest and len(shared_lead) / smallest >= 0.25:
+            # Совпало только длинное название: статья о дате премьеры
+            # не должна подтверждать оценку того же фильма на Rotten Tomatoes.
+            titles_a, site_a = _title_info(text)
+            titles_b, site_b = _title_info(existing)
+            if site_a != site_b and any(shared_lead <= set(t.split()) for t in titles_a & titles_b):
+                continue
             common = ", ".join(sorted(shared_lead)[:3])
             return f"общий сюжет ({common}) с «{existing[:60]}»"
 
@@ -525,14 +565,16 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
         if shared_urls:
             return f"та же ссылка: {sorted(shared_urls)[0]}"
 
+    # Исключение относится к конкретной паре. В архиве рядом со слухом
+    # уже может быть подтверждение. Совпавшая ссылка выше остаётся дублем.
+    previous = [
+        text for text in previous
+        if not is_escalation(new_text, text) and not different_titles(new_text, text)
+    ]
     entities = story_entities(new_text)
     for text in previous:
         shared_entities = entities & story_entities(text)
         if len(shared_entities) >= 2:
-            # Слух → подтверждение: вчера «может/претендент», сегодня
-            # «официально/утвердили». Это не повтор, а новая новость.
-            if is_escalation(new_text, text):
-                continue
             common = ", ".join(sorted(shared_entities)[:3])
             return f"общие имена: {common}"
         # Вчера писали про того же человека, и сегодня совпадает не только
@@ -545,22 +587,7 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
             if len(shared_words) >= 4:
                 return f"имя и общий сюжет: {next(iter(shared_entities))}"
 
-    # Последний рубеж — общий сюжет пересказа. Тот же пропуск для развития
-    # истории: «претендент» вчера и «официально утверждён» сегодня — не повтор.
-    for text in previous:
-        if is_escalation(new_text, text):
-            continue
-        reason = duplicate_reason(new_text, [text])
-        if reason:
-            return reason
-    return None
-
-
-def lead_titles(text: str) -> set[str]:
-    """Названия в «ёлочках» из первого предложения."""
-    titles = {quote_key(quote) for quote in QUOTE_RE.findall(lead_sentence(text))}
-    titles.discard("")
-    return titles
+    return duplicate_reason(new_text, previous)
 
 
 def visible_length(text: str) -> int:

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from .constants import (
     LOG,
@@ -41,12 +42,16 @@ from .policy import (
 )
 from .policy.selection import SelectionState
 from .text import (
+    QUOTED_TITLE_RE,
+    TRAILER_WORD_RE,
     canonical_urls,
+    different_titles,
     duplicate_reason,
     lead_sentence,
-    lead_titles,
+    quote_key,
     story_entities,
     story_entities_ordered,
+    without_urls,
 )
 
 
@@ -61,6 +66,50 @@ def age_adjusted_views(views: int, age_hours: float) -> float:
     return max(0, int(views)) / share
 
 
+# Только проверенные варианты целого названия. По одному слову «Зельда»
+# нельзя склеивать разные игры, фильмы и продолжения.
+TRAILER_ALIASES = {
+    quote_key("The Legend of Zelda"): quote_key("Легенда о Зельде"),
+}
+PART_RE = re.compile(r"\b(втор|треть)(?:ого|его|ой|ей)\s+(?:части\s+)?$", re.IGNORECASE)
+# Для анонса и статистики просмотров одного совпадения названий мало.
+TRAILER_CONTEXT_RE = re.compile(
+    r"\bжд[её]м\b|\b\d[\d., ]*\s*(?:тыс|млн|млрд)?\.?\s*просмотр\w*", re.IGNORECASE
+)
+BARE_TITLE_RE = re.compile(
+    r"^(?:[Тт]рейлер|[Тт]изер)\s+(?:адаптации\s+)?([А-ЯЁA-Z][^.!?]+)[.!?]?$"
+    r"|^([А-ЯЁA-Z][^.!?]+?)\s+получил[аои]?\s+(?:первый\s+)?(?:трейлер|тизер)\b"
+)
+
+
+@lru_cache(maxsize=1024)
+def _trailer_titles(text: str) -> frozenset[str]:
+    """Главное название рядом со словом «трейлер», без ссылок на другие фильмы."""
+    lead = lead_sentence(text)
+    marker = TRAILER_WORD_RE.search(lead)
+    if not marker or not is_trailer_lead(text) or TRAILER_CONTEXT_RE.search(lead):
+        return frozenset()
+    quotes = list(QUOTED_TITLE_RE.finditer(lead))
+    if quotes:
+        title = next((q for q in quotes if q.start() >= marker.end()), quotes[-1])
+        key = quote_key(title[0])
+        part = PART_RE.search(lead[:title.start()])
+        if part and not key[-1:].isdigit():
+            key += " 2" if part[1].lower() == "втор" else " 3"
+        # «Мстителей». «Доктор Дум» ... → также «Мстители: Доктор Дум».
+        if lead[title.end():] == ".":
+            subtitle = QUOTED_TITLE_RE.match(without_urls(text)[len(lead):].lstrip())
+            if subtitle:
+                return frozenset((key, key + " " + quote_key(subtitle[0])))
+    else:
+        # Не принимаем подзаголовок или номер другой части за базовое название.
+        match = BARE_TITLE_RE.match(lead[marker.start():]) or BARE_TITLE_RE.match(lead)
+        if not match:
+            return frozenset()
+        key = quote_key(match[1] or match[2])
+    return frozenset((TRAILER_ALIASES.get(key, key),)) if key else frozenset()
+
+
 def same_title_trailer(text_a: str, text_b: str) -> bool:
     """Два трейлера одного тайтла — одна история.
 
@@ -69,9 +118,7 @@ def same_title_trailer(text_a: str, text_b: str) -> bool:
     в названии со строчным «в» не ловятся как сущность. Ограничено
     трейлерами: про один фильм в один день может быть и трейлер, и кастинг.
     """
-    if not (is_trailer_lead(text_a) and is_trailer_lead(text_b)):
-        return False
-    return bool(lead_titles(text_a) & lead_titles(text_b))
+    return bool(_trailer_titles(text_a) & _trailer_titles(text_b))
 
 
 # Подача вместо факта: «пролезли в самом непредсказуемом месте», «шансы
@@ -115,7 +162,8 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                     post["text"], [member["text"] for member in cluster["posts"]]
                 )
                 is not None
-                or len(entities & cluster["entities"]) >= 2
+                or (len(entities & cluster["entities"]) >= 2
+                    and not different_titles(post["text"], cluster["text"]))
                 or same_title_trailer(post["text"], cluster["text"])
             )
             if not same_story:
