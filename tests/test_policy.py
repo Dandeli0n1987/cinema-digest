@@ -35,6 +35,9 @@ BASE_CASES = (
      "Фрэнсис Лоуренс обвинил Джеймса Ганна в постоянных заморозках сериала."),
     ("theme.opinion.eval", MINOR_THEME,
      "Энн Хэтэуэй оценила подход режиссёра к съёмкам фильма."),
+    ("theme.opinion.interview", MINOR_THEME,
+     "Братья Руссо прибыли с новой тактикой защиты «Доктора Дума». "
+     "Несколько дней назад в интервью они сообщили, что фильм был дерзким."),
     ("theme.trivia", MINOR_THEME,
      "Фильм получил возрастной рейтинг PG-13 без единой сцены насилия."),
     ("theme.major.forecast", MINOR_THEME,
@@ -63,12 +66,47 @@ BASE_CASES = (
      "В фильме появится Кейт Бишоп. Героиню вновь сыграла Хейли Стайнфелд."),
     ("theme.reception", TRAILER_THEME,
      "Критики оценили фильм на 87% на Rotten Tomatoes."),
+    ("theme.reception.critics", TRAILER_THEME,
+     "«Вервульф» обернулся самым мрачным фильмом Эггерса, пишут критики. "
+     "У фильма 77% на Rotten Tomatoes и 67 баллов на Metacritic."),
     ("theme.neutral", NEUTRAL_THEME,
      "Кристофер Нолан снимет новый фильм для Universal."),
 )
 
 
 class BaseRuleTest(unittest.TestCase):
+    def test_second_sentence_only_clarifies_the_lead(self):
+        interview = " В интервью режиссёр рассказал, что волновался."
+        rating = " У фильма 77% на Rotten Tomatoes."
+        for text, expected in (
+            ("Вышел трейлер «Маяка»." + interview, TRAILER_THEME),
+            ("Netflix закрыл сериал «Гнев»." + interview, MAJOR_THEME),
+            ("«Маяк» вышел на Netflix." + interview, NEUTRAL_THEME),
+            ("«Маяк» вышел на Netflix." + rating, NEUTRAL_THEME),
+            ("Критики собрались в Каннах. Там показали «Маяк»." + rating, NEUTRAL_THEME),
+            ("Критики приехали в Канны. Там показали «Маяк»." + rating, NEUTRAL_THEME),
+            ("«Маяк» получил дату выхода (https://example.org/x)." + interview, NEUTRAL_THEME),
+            ("Что говорят критики (https://example.org/x) о «Маяке»?" + rating, TRAILER_THEME),
+            ("О Деппе снимут документальный сериал. Актёр даст создателям интервью.", NEUTRAL_THEME),
+            ("Новый фильм Пратта не понравился критикам. Всего 31% положительных рецензий.", TRAILER_THEME),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_rating(text).theme, expected)
+
+    def test_critics_after_intro_keep_weekly_discount(self):
+        text = "Что говорят критики про «Доктора Дума»? Вышли первые рецензии критиков."
+        self.assertEqual(week_rating(text).theme, WEEKLY_CRITICS_THEME)
+
+    def test_active_closure_needs_a_project(self):
+        for text in ("Amazon закрыли сериал «Цитадель».", "Hulu закрыл сериал «Тысяча ударов».",
+                     "«Шугара» с Колином Фарреллом закрыли после второго сезона."):
+            with self.subTest(text=text):
+                self.assertEqual(base_rating(text).theme, MAJOR_THEME)
+        for text in ("Фильмом «Шугар» закрыли фестиваль.", "Сериал не закрыли после сезона.",
+                     "Netflix не закрыл сериал «Гнев».", "Актёр закрыл дверь в финале сериала."):
+            with self.subTest(text=text):
+                self.assertNotEqual(base_rating(text).theme, MAJOR_THEME)
+
     def test_every_base_rule_has_a_case(self):
         self.assertEqual({rule for rule, _, _ in BASE_CASES}, set(BASE_RULES))
 

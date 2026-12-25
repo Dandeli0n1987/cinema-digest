@@ -61,6 +61,12 @@
 Недельная тема — `policy.themes.week_rating`: только база и поправка `weekly.critics` (рецензии 1.2,
 касса остаётся 1.4).
 
+Если тема вводной фразы осталась нейтральной, второе предложение может её уточнить.
+Упоминание критиков с последующими оценками или рецензиями даёт 1.4 за день и 1.2 за
+неделю. Пересказ высказывания из интервью получает 0.5 и проходит обычный порог мнений
+1.4 по итоговому весу. Подробности после самостоятельной новости о выходе фильма или
+его трейлера не меняют тему по этим двум правилам.
+
 Подтверждение источников — `policy.voices`: `confirmation_score = лучший голос + 0.25 × остальные`
 (не больше +0.5), русские перепечатки — один голос (`independent_voices`).
 
@@ -92,9 +98,16 @@
 channel_limit)` возвращает `None` (взят) или `SelectionRejection(rule, reason, detail)`.
 Порядок правил: `select.russian_min_weight` → `select.video_without_link` → `select.trailer_cap` →
 `select.channel_limit` → `select.franchise_duplicate` → `select.subject_duplicate` →
-`select.below_threshold` → `select.box_office_duplicate`. `ranking.selection_profile(cluster)`
+`select.below_threshold` → `select.box_office_duplicate` → `select.cancellation_duplicate` →
+`select.cancellation_cap`. `ranking.selection_profile(cluster)`
 считает признаки кандидата (вес, тип, ссылка, франшиза, человек, сборы), `select_top_clusters`
 остаётся тонким циклом на два прохода с логами. Второй проход ослабляет только лимит канала.
+В ежедневном посте закрытия, отмены, непродления и снятия с графика занимают не больше
+двух мест в сумме (`MAX_CANCELLATIONS_PER_POST`). Если в начале обоих сообщений об отмене
+однозначно указано одно и то же название в кавычках, выбирается только одно сообщение.
+Третье место получает следующая подходящая новость другой тематики. Если такой нет,
+остаются две. Увольнения, сделки и провалы в прокате не расходуют лимит отмен.
+
 Чтобы добавить ограничение: новое правило в `SelectionState.rejection`, id в `SELECTION_RULES`,
 тест в `tests/test_policy_selection.py`.
 

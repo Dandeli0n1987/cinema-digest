@@ -251,6 +251,9 @@ MAX_PREMIERES = 3
 # такой же потолок — `weekly.WEEKLY_MAX_TRAILERS`.
 MAX_TRAILERS_PER_POST = 2
 
+# 25.12 все три пункта заняли закрытия сериалов и отмена фильма.
+MAX_CANCELLATIONS_PER_POST = 2
+
 
 # Yandex AI Studio (Алиса) — резерв, когда все модели Gemini лежат.
 # OpenAI-совместимый эндпоинт, поэтому формат запроса почти как у Gemini.

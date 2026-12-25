@@ -12,11 +12,12 @@
 5. `select.franchise_duplicate` — франшиза уже в подборке;
 6. `select.subject_duplicate` — про этого человека уже есть новость;
 7. `select.below_threshold` — вес ниже порога (для мнения — свой порог 1.4);
-8. `select.box_office_duplicate` — новость про сборы уже есть.
+8. `select.box_office_duplicate` — новость про сборы уже есть;
+9. `select.cancellation_duplicate` — закрытие этого проекта уже выбрано;
+10. `select.cancellation_cap` — достигнут лимит новостей об отменах или закрытиях.
 
 Первый проход — с лимитом канала `MAX_NEWS_PER_CHANNEL`, второй (если слотов
-не хватило) — с лимитом на один больше. Франшизу, человека, сборы и потолок
-роликов второй проход не ослабляет.
+не хватило) — с лимитом на один больше. Другие ограничения сохраняются.
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .themes import OPINION_MIN_WEIGHT, RUSSIAN_NEWS_MIN_WEIGHT
-
 
 SELECTION_RULES = (
     "select.russian_min_weight",
@@ -35,6 +35,8 @@ SELECTION_RULES = (
     "select.subject_duplicate",
     "select.below_threshold",
     "select.box_office_duplicate",
+    "select.cancellation_duplicate",
+    "select.cancellation_cap",
 )
 
 
@@ -65,6 +67,9 @@ class SelectionState:
     # Последняя причина отказа по каждому кандидату (id(cluster) → отказ):
     # нужно для режима объяснений и разбора «почему не взяли».
     rejections: dict[int, SelectionRejection] = field(default_factory=dict)
+    max_cancellations: int | None = None
+    cancellations: int = 0
+    cancelled_titles: set[str] = field(default_factory=set)
 
     def good_enough(self, profile: dict) -> bool:
         """Проходит ли кандидат порог веса.
@@ -139,6 +144,18 @@ class SelectionState:
             return SelectionRejection(
                 "select.box_office_duplicate", "новость про сборы уже есть"
             )
+        if profile.get("cancellation_title") in self.cancelled_titles:
+            return SelectionRejection(
+                "select.cancellation_duplicate", "закрытие этого проекта уже в подборке"
+            )
+        if (
+            profile.get("cancellation")
+            and self.max_cancellations is not None
+            and self.cancellations >= self.max_cancellations
+        ):
+            return SelectionRejection(
+                "select.cancellation_cap", f"уже выбрано отмен и закрытий: {self.cancellations}",
+            )
         return None
 
     def try_add(
@@ -162,6 +179,10 @@ class SelectionState:
         self.selected.append(cluster)
         if profile["trailer"]:
             self.trailers += 1
+        if profile.get("cancellation"):
+            self.cancellations += 1
+            if profile.get("cancellation_title"):
+                self.cancelled_titles.add(profile["cancellation_title"])
         if not profile["shared"]:
             self.per_channel[profile["channel"]] = (
                 self.per_channel.get(profile["channel"], 0) + 1

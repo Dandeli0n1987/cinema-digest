@@ -20,6 +20,7 @@ from .config import (
 from .constants import (
     DEFAULT_CHANNEL_URL,
     LOG,
+    MAX_CANCELLATIONS_PER_POST,
     MAX_TRAILERS_PER_POST,
     RSS_RELATIVE_SCORE,
 )
@@ -689,6 +690,7 @@ def get_top_channel_news(
         min_weight=cfg.min_news_weight,
         min_count=min_count,
         max_trailers=MAX_TRAILERS_PER_POST,
+        max_cancellations=MAX_CANCELLATIONS_PER_POST,
         explain=explain,
     )
 

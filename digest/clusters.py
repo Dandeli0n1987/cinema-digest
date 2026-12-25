@@ -30,11 +30,12 @@ from .links import (
 )
 from .policy import (
     NEUTRAL_THEME,
-    OPINION_RE,
     RUSSIAN_NEWS_MIN_WEIGHT,
     SIGNIFICANCE_TRAILER,
+    base_rating,
     confirmation_score,
     is_box_office_news,
+    is_cancellation_news,
     is_russian_news,
     is_trailer_lead,
     significance_factor,
@@ -48,6 +49,7 @@ from .text import (
     different_titles,
     duplicate_reason,
     lead_sentence,
+    lead_titles,
     quote_key,
     story_entities,
     story_entities_ordered,
@@ -358,6 +360,9 @@ def selection_profile(cluster: dict) -> dict:
     """
     text = cluster["text"]
     sources = cluster.get("sources", ())
+    rules = cluster.get("theme_rules") or base_rating(text).rules
+    cancellation = is_cancellation_news(text)
+    titles = lead_titles(text) if cancellation else set()
     return {
         "weight": cluster_weight(cluster),
         "channel": cluster["channel"],
@@ -367,7 +372,9 @@ def selection_profile(cluster: dict) -> dict:
         and is_video_lead(text)
         and cluster_link_rank(cluster) is None,
         "russian": is_russian_news(text),
-        "opinion": bool(OPINION_RE.search(theme_lead(text))),
+        "opinion": rules[0].startswith("theme.opinion."),
+        "cancellation": cancellation,
+        "cancellation_title": next(iter(titles)) if len(titles) == 1 else None,
         "franchise": story_franchise(text),
         "subject": story_subject(text),
         "box_office": is_box_office_news(text),
@@ -381,6 +388,7 @@ def select_top_clusters(
     min_count: int = 0,
     max_trailers: int | None = None,
     explain: list | None = None,
+    max_cancellations: int | None = None,
 ) -> list[dict]:
     """Берёт самые значимые истории с лимитами на канал и франшизу.
 
@@ -393,10 +401,10 @@ def select_top_clusters(
     подборка роликов — не дайджест дня. Трейлеры выше порога, поэтому
     лишний ролик не добирается, даже если он тяжелее обычной новости.
 
+    `max_cancellations` — дневной потолок отмен, закрытий и снятий с графика.
     Сами правила и их порядок — в `policy.selection.SelectionState`; здесь
     два прохода по весу, логи и возврат. Второй проход (если слотов не
-    хватило) ослабляет лимит канала на один пункт, но не трогает франшизу,
-    человека, сборы и потолок роликов.
+    хватило) ослабляет только лимит канала на один пункт.
 
     Если передан `explain` (список), в него после отбора добавляется по
     записи на каждый кандидат: вес, тема и её правила, взят ли, id правила
@@ -409,6 +417,7 @@ def select_top_clusters(
         min_weight=min_weight,
         min_count=min_count,
         max_trailers=max_trailers,
+        max_cancellations=max_cancellations,
     )
     profiles = {id(cluster): selection_profile(cluster) for cluster in clusters}
 
@@ -438,6 +447,8 @@ def select_top_clusters(
             )
         elif rejection.rule == "select.box_office_duplicate":
             LOG.info("Пропуск второй новости про сборы: %s", text)
+        elif rejection.rule.startswith("select.cancellation_"):
+            LOG.info("Пропуск (%s): %s", rejection.reason, text)
         # channel_limit и franchise_duplicate логировались молча — как и раньше.
         return False
 

@@ -225,6 +225,14 @@ def lead_sentence(text: str) -> str:
     return text[:end] if end else text
 
 
+def second_sentence(text: str) -> str:
+    """Одно предложение сразу за вводной фразой, без ссылок."""
+    text = without_urls(text)
+    ends = sentence_ends(text)
+    start = next(ends, len(text))
+    return text[start:next(ends, None)].strip()
+
+
 def lead_words(text: str, limit: int = 14) -> set[str]:
     """Значимые слова первого предложения: по ним видно, об одном ли событии речь."""
     head = lead_sentence(text)

@@ -145,6 +145,59 @@ class SelectionRuleTest(unittest.TestCase):
         heavy_state = SelectionState(limit=5, min_weight=1.0, min_count=5)
         self.assertIsNone(reject(high, heavy_state))
 
+    def test_interview_after_intro_cannot_fill_minimum(self):
+        text = ("Братья Руссо прибыли с новой тактикой защиты «Доктора Дума». "
+                "В интервью они сообщили, что фильм был дерзким.")
+        state = SelectionState(limit=3, min_count=2)
+        self.assertEqual(reject(make_cluster(text, score=1.71), state).rule, "select.below_threshold")
+
+    def test_cancellations_leave_room_for_another_story(self):
+        sugar = make_cluster("Сериал «Шугар» закрыт после двух сезонов.", score=1.1)
+        city = make_cluster("Спин-офф «Звёздный городок» закрыт после одного сезона.", channel="b")
+        film = make_cluster("Warner Bros. отменила комедию с Райаном Рейнольдсом.", channel="c")
+        trailer = make_cluster("Трейлер «Мошенника» https://youtu.be/abc", channel="d")
+        trace = []
+        picked = ranking.select_top_clusters(
+            [sugar, city, film, trailer], 3, min_weight=1, max_cancellations=2, explain=trace,
+        )
+        self.assertEqual(picked, [sugar, city, trailer])
+        self.assertEqual(trace[2]["rule"], "select.cancellation_cap")
+
+    def test_second_pass_keeps_cap_and_quality_threshold(self):
+        closures = [
+            make_cluster("Amazon закрыли сериал «Цитадель»."),
+            make_cluster("Сериал «Шугар» не продлили.", channel="b"),
+            make_cluster("Студия убрала из расписания комедию «Друзья-животные».", channel="c"),
+        ]
+        weak = make_cluster("«Маяк» вышел на Netflix.", score=0.7, channel="d")
+        picked = ranking.select_top_clusters(
+            closures + [weak], 3, min_weight=1, min_count=2, max_cancellations=2,
+        )
+        self.assertEqual(picked, closures[:2])
+
+    def test_same_cancellation_cannot_use_both_slots(self):
+        first = make_cluster("«Шугара» с Колином Фарреллом закрыли после второго сезона.")
+        repeat = make_cluster("Сериал «Шугар» закрыт после двух сезонов.", channel="b")
+        another = make_cluster("Netflix закрыл сериал «Гнев».", channel="c")
+        trace = []
+        picked = ranking.select_top_clusters(
+            [first, repeat, another], 3, max_cancellations=2, explain=trace,
+        )
+        self.assertEqual(picked, [first, another])
+        self.assertEqual(trace[1]["rule"], "select.cancellation_duplicate")
+
+    def test_other_major_events_do_not_spend_cancellation_slots(self):
+        events = [
+            make_cluster("Студия уволила директора."),
+            make_cluster("Фильм провалился в прокате.", channel="b"),
+            make_cluster("Netflix отменил сериал «Гнев».", channel="c"),
+        ]
+        self.assertEqual(ranking.select_top_clusters(events, 3, max_cancellations=2), events)
+        for text in ("Netflix опроверг отмену сериала.", "Сериал могут закрыть.",
+                     "Фильм выйдет в мае. Прошлый проект отменили."):
+            with self.subTest(text=text):
+                self.assertFalse(ranking.selection_profile(make_cluster(text))["cancellation"])
+
     def test_box_office_duplicate(self):
         state = SelectionState(limit=5, min_weight=1.0)
         first = make_cluster("«Скрудж» собрал 42 млн в мировом прокате.", score=1.5)
@@ -165,6 +218,8 @@ class SelectionRuleTest(unittest.TestCase):
             "select.subject_duplicate",
             "select.below_threshold",
             "select.box_office_duplicate",
+            "select.cancellation_duplicate",
+            "select.cancellation_cap",
         }
         self.assertEqual(observed, set(SELECTION_RULES))
 

@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 
 from ..constants import REPRINT_SOURCES
-from ..text import REVIEW_SITE_PATTERN, lead_sentence
+from ..text import REVIEW_SITE_PATTERN, lead_sentence, second_sentence
 from .voices import independent_voices
 
 
@@ -98,7 +98,19 @@ WEEKLY_CRITICS_THEME = 1.2
 # сделки; минор — трейлеры, кастинг, ремейки, интервью. Вес темы умножается
 # на популярность кластера, чтобы вирусный кастинг не обгонял смену
 # руководства студии.
-SIGNIFICANCE_MAJOR = tuple(
+# «Закрыли сериал» и «сериал закрыт» равнозначны. Для активного глагола
+# нужен контекст проекта, иначе сюда попадёт «закрыли фестиваль».
+CANCELLATION_RE = re.compile(
+    r"\bотмен(?!н)\w*|\bне продл\w*|"
+    r"\bзакрыт(?:ь|ься|а|о|ы|ие|ия|ию|ием|ии|ий)?\b|"
+    r"\bзакрыл[аио]?\s+(?:(?:сериал|проект|шоу|спин-офф)\b|после\b[^.!?]{0,35}\bсезон\w*)",
+    re.IGNORECASE,
+)
+SCHEDULE_REMOVAL_RE = re.compile(
+    r"\b(?:убрал[аои]?|снял[аои]?|исключил[аои]?)\b.{0,80}?\b(?:из расписания|из графика|с проката)\b",
+    re.IGNORECASE,
+)
+SIGNIFICANCE_MAJOR = (CANCELLATION_RE,) + tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         r"\bувол",
@@ -106,9 +118,6 @@ SIGNIFICANCE_MAJOR = tuple(
         r"\bсмен\w* руководств",
         r"\bпокин\w* (?:пост|студи)",
         r"\bназначен\w* (?:глав|руковод)",
-        r"\bотмен(?!н)\w*",
-        r"\bзакрыт(?:ь|ься|а|о|ы|ие|ия|ию|ием|ии|ий|ил|ила|или|ит|ят|ает|ают|ается)?\b",
-        r"\bне продл",
         r"\bпрекрат",
         r"\bзамороз",
         r"\bпровал(?!ьн)\w*",
@@ -156,7 +165,7 @@ DIRECTOR_RE = re.compile(
 RECEPTION_RE = re.compile(
     rf"{REVIEW_SITE_PATTERN}|\bсвежест\w*|оценк\w* критик|рецензи\w*|"
     r"\bотзыв\w*|"
-    r"\bкассов\w*|\bсбор(?:ы|ов|ам|ах)\b|\bсобрал\w*|\bзаработал\w*",
+    r"\bкассов\w*|\bсбор(?:ы|ов|ам|ах)\b|\bсобрал[аои]?\b|\bзаработал\w*",
     re.IGNORECASE,
 )
 
@@ -216,6 +225,13 @@ EVAL_OPINION_RE = re.compile(r"\bоценил(?:а|и)?\b", re.IGNORECASE)
 # Критики и рецензенты в первом предложении снимают подозрение «это чьё-то
 # мнение» с глагола «оценил»: «критики оценили фильм» — рецензия, а не мнение.
 CRITICS_RE = re.compile(r"\bкритик\w*|\bрецензент\w*", re.IGNORECASE)
+INTERVIEW_RE = re.compile(r"\bв (?:\w+ )?интервью\b", re.IGNORECASE)
+INTERVIEW_SPEECH_RE = re.compile(r"\bсообщил[аио]?\b", re.IGNORECASE)
+# Не заменяем самостоятельное событие комментарием к нему.
+FACT_LEAD_RE = re.compile(
+    r"\b(?:выш(?:ел|л[аои])|выйд\w*|премьер\w*|дат\w* выхода|стартовал\w*|"
+    r"подтвердил\w*|объявил\w*|снимут|снимет|продлил\w*)\b", re.IGNORECASE
+)
 
 RUSSIAN_PRODUCTION_RE = re.compile(
     r"\b(?:российск\w*|отечественн\w*|русск\w*)\s+"
@@ -330,7 +346,7 @@ FORECAST_RE = re.compile(
 # об отмене или провале — не опровержение.
 DENIAL_RE = re.compile(
     r"\bотрица(?:ет|ют|л|ла|ли|ть|я|ющ\w*|вш\w*|ни\w*)\b|"
-    r"\bопроверг\w*|\bопровер\w*|\bне был\w* отмен|\bне отмен",
+    r"\bопроверг\w*|\bопровер\w*|\bне (?:был\w* )?(?:отмен|закры)",
     re.IGNORECASE,
 )
 
@@ -458,6 +474,17 @@ def is_box_office_news(text: str) -> bool:
     return bool(BOX_OFFICE_RE.search(lead))
 
 
+def is_cancellation_news(text: str) -> bool:
+    """Снятие с графика похоже на отмену для отбора, но не повышает тему."""
+    lead = theme_lead(text)
+    return bool(
+        (CANCELLATION_RE.search(lead) or SCHEDULE_REMOVAL_RE.search(lead))
+        and not FORECAST_RE.search(lead)
+        and not DENIAL_RE.search(lead)
+        and not OPINION_RE.search(lead)
+    )
+
+
 def _verdict(rule: str, theme: float, effect: str, note: str = "") -> ThemeVerdict:
     """Итог базового правила: одна тема и один RuleHit в цепочке."""
     hit = RuleHit(rule=rule, effect=effect, before=None, after=theme, note=note)
@@ -467,7 +494,7 @@ def _verdict(rule: str, theme: float, effect: str, note: str = "") -> ThemeVerdi
 def base_rating(text: str) -> ThemeVerdict:
     """Базовая тема новости и правило, которое её назначило.
 
-    Тему определяет первое предложение: смерть или скандал в подробностях
+    Тему задаёт первое предложение: смерть или скандал в подробностях
     не должны превращать кастинг в мажорную новость. Прогноз крупного
     события («не окупится») — это мнение, а не событие: минор.
     Опровержение («отрицает, что сериал отменён») — нейтральная новость.
@@ -572,6 +599,23 @@ def base_rating(text: str) -> ThemeVerdict:
             "theme.reception", TRAILER_THEME, "рецензия или касса → тема 1.4",
             "реакция критиков, сборы или касса",
         )
+    # Уточняем только нейтральную подводку. Дальше второго предложения
+    # обычно уже справка о фильме или предыдущих работах.
+    critics = CRITICS_RE.search(lead)
+    if (critics or INTERVIEW_RE.search(text)) and not FACT_LEAD_RE.search(lead):
+        second = second_sentence(text)
+        if critics and WEEKLY_CRITICS_RE.search(second):
+            return _verdict(
+                "theme.reception.critics", TRAILER_THEME, "рецензия → тема 1.4",
+                "в начале речь о критиках, во втором предложении оценки или рецензии",
+            )
+        if INTERVIEW_RE.search(second) and (
+            OPINION_RE.search(second) or INTERVIEW_SPEECH_RE.search(second)
+        ):
+            return _verdict(
+                "theme.opinion.interview", MINOR_THEME, "интервью → тема 0.5",
+                "во втором предложении пересказано высказывание из интервью",
+            )
     return _verdict(
         "theme.neutral", NEUTRAL_THEME, "нейтральная новость → тема 1.0",
         "ни одно правило темы не сработало",
@@ -713,7 +757,9 @@ def week_rating(text: str) -> ThemeVerdict:
     событие. Касса и сборы остаются 1.4 — это факт.
     """
     base = base_rating(text)
-    if base.theme == TRAILER_THEME and WEEKLY_CRITICS_RE.search(theme_lead(text)):
+    if base.theme == TRAILER_THEME and (
+        "theme.reception.critics" in base.rules or WEEKLY_CRITICS_RE.search(theme_lead(text))
+    ):
         hit = RuleHit(
             rule="weekly.critics", effect="рецензии в недельном итоге → тема 1.2",
             before=base.theme, after=WEEKLY_CRITICS_THEME,
@@ -730,6 +776,7 @@ def week_rating(text: str) -> ThemeVerdict:
 BASE_RULES = (
     "theme.opinion.lead",
     "theme.opinion.eval",
+    "theme.opinion.interview",
     "theme.trivia",
     "theme.major.forecast",
     "theme.major.denial",
@@ -744,6 +791,7 @@ BASE_RULES = (
     "theme.minor",
     "theme.casting.hint",
     "theme.reception",
+    "theme.reception.critics",
     "theme.neutral",
 )
 CAP_RULES = (
