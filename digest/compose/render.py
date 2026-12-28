@@ -11,7 +11,7 @@ import datetime as dt
 from ..constants import NEWS_MAX_SENTENCES
 from .links import ensure_news_link, fallback_news_sentence, report_link_gaps
 from .sections import POST_SECTIONS, PostContext, PostSection, render_header
-from .texts import news_kind, shorten_news_text
+from .texts import news_kind, shorten_news_text, view_record_line
 
 
 def build_digest(
@@ -70,7 +70,9 @@ def fallback_line(source: str, budget: int | None = None) -> str:
     """
     kind = news_kind(source)
     max_sentences = NEWS_MAX_SENTENCES.get(kind, 2)
-    text = shorten_news_text(source, budget) if budget else source
+    text = view_record_line(source, budget)
+    if not text:
+        text = shorten_news_text(source, budget) if budget else source
     return ensure_news_link(
         fallback_news_sentence(text, max_sentences), source
     )

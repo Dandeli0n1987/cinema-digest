@@ -6,7 +6,10 @@ import html
 import re
 from ..constants import LOG, MAX_NEWS_SENTENCE_CHARS, NEWS_MAX_SENTENCES
 from ..filters import JUNK_PATTERNS
-from ..text import URL_RE, canonical_url, sentence_ends, without_urls
+from ..text import (
+    TRAILER_STAT_RE, TRAILER_WORD_RE, URL_RE, canonical_url, lead_sentence,
+    second_sentence, sentence_ends, trailer_views, view_count, without_urls,
+)
 from .budget import budget_slack
 from .links import MARKDOWN_LINK_RE, ensure_news_link
 from .texts import news_kind
@@ -116,8 +119,13 @@ def check_news_sentence(
 
     if not text.strip():
         problems.append("пустая строка")
-    visible = re.sub(r"\x00(\d+)\x00", "", text)
-    visible_full = visible + "".join(re.sub(r"<[^>]+>", "", link) for link in links)
+    # Подпись может содержать главную цифру. Сам адрес в факты не входит.
+    visible_full = re.sub(
+        r"\x00(\d+)\x00",
+        lambda m: html.unescape(re.sub(r"<[^>]+>", "", links[int(m[1])])),
+        text,
+    )
+    visible = without_urls(visible_full)
     if len(visible_full) > max_chars + slack:
         problems.append(f"длинно ({len(visible_full)} > {max_chars})")
     if not re.search(r"[.!?…][»\")]*\s*$", text.strip()):
@@ -128,13 +136,25 @@ def check_news_sentence(
             f"предложений {len(ends)} (больше {max_sentences})"
         )
 
-    source_numbers = set(NUMBER_RE.findall(source))
+    source_numbers = set(NUMBER_RE.findall(without_urls(source)))
     extra = [number for number in NUMBER_RE.findall(visible) if number not in source_numbers]
     # 12.11: «Диггер завершает прокат спустя полтора месяца» — без «убытки
     # свыше $250 млн» новость потеряла смысл. Нужна хотя бы одна главная цифра.
     figures = key_figures(source)
     if figures and not figures & set(NUMBER_RE.findall(visible)):
         problems.append(f"потеряна главная цифра ({', '.join(sorted(figures))})")
+    lead = lead_sentence(source)
+    if TRAILER_WORD_RE.search(lead) and TRAILER_STAT_RE.search(lead):
+        views = trailer_views(source)
+        if views and view_count(visible) != views:
+            problems.append("потеряны или изменены просмотры ролика либо срок")
+        record = re.search(r"\bрекорд\w*", lead, re.I) or re.match(
+            r"Это (?:новый )?рекорд\b", second_sentence(source), re.I
+        )
+        if record and not (
+            re.search(r"\bрекорд\w*", visible, re.I) and re.search(r"\bпросмотр\w*", visible, re.I)
+        ):
+            problems.append("потерян рекорд просмотров ролика")
     if extra:
         problems.append(f"числа не из источника: {', '.join(extra[:3])}")
 

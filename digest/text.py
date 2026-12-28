@@ -6,6 +6,7 @@ import html
 import re
 import urllib.parse
 from functools import lru_cache
+from typing import NamedTuple
 
 
 STOP_WORDS = frozenset(
@@ -426,8 +427,146 @@ def canonical_url(url: str) -> str:
 
 
 # Слово, к которому естественно привязать ссылку на ролик.
-TRAILER_WORD_RE = re.compile(r"(?:тизер|трейлер)\w*", re.IGNORECASE)
+TRAILER_WORD_RE = re.compile(r"\b(?:тизер|трейлер)\w*", re.IGNORECASE)
 TITLE_RE = re.compile(r"«[^»]{2,}»")
+PLATFORM_SUFFIX_RE = re.compile(r"\s+(?:Disney\+|Apple TV\+?|Netflix|Prime Video|HBO Max)[.!?]?$", re.I)
+TRAILER_PREVIEW_RE = re.compile(
+    r"\b(?:жд[её]м|завтра|скоро|выйдет|покажут|представят)\b.{0,35}\b(?:тизер|трейлер)"
+    r"|\b(?:тизер|трейлер)\w*.{0,65}\b(?:выйдет|покажут|представят|показать) (?:завтра|скоро|сегодня)\b",
+    re.I,
+)
+TRAILER_STAT_RE = re.compile(
+    r"\bрекорд\w*.{0,35}\bпросмотр\w*|\bпросмотр\w*.{0,35}\bрекорд\w*|"
+    r"\b\d[\d., ]*\s*(?:тыс|млн|млрд|миллион\w*|миллиард\w*)?\.?\s*просмотр\w*",
+    re.I,
+)
+_ORDINAL = r"\d+|втор|трет|четв[её]рт|пят|шест|седьм|восьм|девят|десят"
+TRAILER_STAGE_RE = re.compile(rf"\b({_ORDINAL}|финальн)[-\w]*\s+(?:тизер|трейлер)", re.I)
+TRAILER_SEASON_RE = re.compile(rf"\b({_ORDINAL})[-\w]*\s+сезон\w*", re.I)
+_ORDINALS = {word: str(i) for i, word in enumerate(
+    ("втор", "трет", "четверт", "пят", "шест", "седьм", "восьм", "девят", "десят"), 2
+)}
+
+
+def _ordinal(pattern: re.Pattern, text: str) -> str:
+    match = pattern.search(text)
+    if not match:
+        return ""
+    token = match[1].lower().replace("ё", "е")
+    return _ORDINALS.get(token, token) if token != "1" else ""
+
+
+class ViewCount(NamedTuple):
+    number: str
+    unit: str
+    first_day: bool
+
+
+VIEW_COUNT_RE = re.compile(
+    r"\b(\d+(?:[.,]\d+)?)\s*(тыс|тысяч\w*|млн|миллион\w*|млрд|миллиард\w*)\.?"
+    r"(?:\s+просмотр\w*|(?=\s*$))", re.I,
+)
+FIRST_DAY_RE = re.compile(r"\bза (?:первые )?(?:сутки|24 часа)\b", re.I)
+
+
+def view_count(text: str) -> ViewCount | None:
+    """Сопоставляем число вместе с масштабом и сроком, а не с датой релиза."""
+    match = VIEW_COUNT_RE.search(text)
+    if not match:
+        return None
+    # RSS иногда обрывается сразу после «ролик набрал 45 миллионов».
+    if "просмотр" not in match[0].lower() and not re.search(
+        r"\b(?:набрал|собрал)\w*\s*$", text[:match.start()], re.I
+    ):
+        return None
+    scale = match[2].lower()
+    unit = "тыс" if scale.startswith("тыс") else "млрд" if scale.startswith(("млрд", "миллиард")) else "млн"
+    context = text[max(0, match.start() - 55):match.end() + 25]
+    return ViewCount(match[1].replace(".", ","), unit, bool(FIRST_DAY_RE.search(context)))
+
+
+@lru_cache(maxsize=1024)
+def trailer_views(text: str) -> ViewCount | None:
+    if _trailer_event(text) == ("просмотры",):
+        return view_count(without_urls(text))
+    return None
+
+
+@lru_cache(maxsize=1024)
+def _trailer_event(text: str) -> tuple[str, ...]:
+    lead = lead_sentence(text)
+    marker = TRAILER_WORD_RE.search(lead)
+    if not marker:
+        return ()
+    if TRAILER_STAT_RE.search(lead):
+        return ("просмотры",)
+    if TRAILER_PREVIEW_RE.search(lead):
+        return ("анонс",)
+    return (
+        "тизер" if marker[0].lower().startswith("тизер") else "трейлер",
+        _ordinal(TRAILER_STAGE_RE, lead),
+        _ordinal(TRAILER_SEASON_RE, lead),
+    )
+
+
+def distinct_trailer_facts(a: str, b: str) -> bool:
+    """Не подтверждать выпуск ролика статистикой и две разные цифры друг другом."""
+    first, second = _trailer_event(a), _trailer_event(b)
+    if not first or not second:
+        return False
+    if first == second == ("просмотры",):
+        left, right = trailer_views(a), trailer_views(b)
+        return bool(left and right and left[:2] != right[:2])
+    if len(first) == 1 or len(second) == 1:
+        return first != second
+    # Внутри дня один канал может опустить номер сезона или слово «финальный».
+    return any(x and y and x != y for x, y in zip(first[1:], second[1:]))
+
+
+# Только проверенные варианты целого названия. По одному слову «Зельда»
+# нельзя склеивать разные игры, фильмы и продолжения.
+TRAILER_ALIASES = {
+    quote_key("The Legend of Zelda"): quote_key("Легенда о Зельде"),
+    **{quote_key(name): quote_key("Anything But Ghosts") for name in (
+        "Кто угодно, кроме призраков", "Что угодно, кроме призраков",
+        "Всё, кроме призраков", "Только не призраки",
+    )},
+}
+PART_RE = re.compile(r"\b(втор|треть)(?:ого|его|ой|ей)\s+(?:части\s+)?$", re.IGNORECASE)
+BARE_TITLE_RE = re.compile(
+    r"^(?:[Тт]рейлер|[Тт]изер)\s+(?:(?:адаптации|фильма|сериала|мини-сериала)\s+)?([А-ЯЁA-Z][^.!?]+)[.!?]?$"
+    r"|^([А-ЯЁA-Z][^.!?]+?)\s+получил[аои]?\s+(?:первый\s+)?(?:трейлер|тизер)\b"
+)
+
+
+@lru_cache(maxsize=1024)
+def trailer_titles(text: str) -> frozenset[str]:
+    """Главное название рядом со словом «трейлер», без ссылок на другие фильмы."""
+    lead = lead_sentence(text)
+    marker = TRAILER_WORD_RE.search(lead)
+    if not marker or TRAILER_PREVIEW_RE.search(lead):
+        return frozenset()
+    quotes = list(QUOTED_TITLE_RE.finditer(lead))
+    if quotes:
+        title = next((q for q in quotes if q.start() >= marker.end()), quotes[-1])
+        key = quote_key(title[0])
+        part = PART_RE.search(lead[:title.start()])
+        if part and not key[-1:].isdigit():
+            key += " 2" if part[1].lower() == "втор" else " 3"
+        # «Мстителей». «Доктор Дум» ... → также «Мстители: Доктор Дум».
+        if lead[title.end():] == ".":
+            subtitle = QUOTED_TITLE_RE.match(without_urls(text)[len(lead):].lstrip())
+            if subtitle:
+                return frozenset((key, key + " " + quote_key(subtitle[0])))
+    else:
+        # В RSS заголовки бывают без кавычек: «Трейлер Освальда Disney+».
+        lead = PLATFORM_SUFFIX_RE.sub("", lead)
+        # Не принимаем подзаголовок или номер другой части за базовое название.
+        match = BARE_TITLE_RE.match(lead[marker.start():]) or BARE_TITLE_RE.match(lead)
+        if not match:
+            return frozenset()
+        key = quote_key(match[1] or match[2])
+    return frozenset((TRAILER_ALIASES.get(key, key),)) if key else frozenset()
 
 
 def story_link(text: str) -> str | None:
@@ -576,10 +715,27 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
 
     # Исключение относится к конкретной паре. В архиве рядом со слухом
     # уже может быть подтверждение. Совпавшая ссылка выше остаётся дублем.
-    previous = [
-        text for text in previous
-        if not is_escalation(new_text, text) and not different_titles(new_text, text)
-    ]
+    comparable = []
+    event = _trailer_event(new_text)
+    for text in previous:
+        if is_escalation(new_text, text) or different_titles(new_text, text):
+            continue
+        other = _trailer_event(text)
+        if event and other:
+            # Сходство слов не должно отсеять событие следующего дня.
+            if event != other:
+                continue
+            titles, previous_titles = trailer_titles(new_text), trailer_titles(text)
+            common = titles & previous_titles
+            if common and event == ("просмотры",):
+                if trailer_views(new_text) and trailer_views(text) and not distinct_trailer_facts(new_text, text):
+                    return "те же просмотры ролика: " + min(common)
+            elif common:
+                return "тот же ролик: " + min(common)
+            elif titles and previous_titles:
+                continue
+        comparable.append(text)
+    previous = comparable
     entities = story_entities(new_text)
     for text in previous:
         shared_entities = entities & story_entities(text)

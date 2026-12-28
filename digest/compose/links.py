@@ -27,6 +27,11 @@ PROPER_NOUN_RE = re.compile(r"[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9&.-]{2,}")
 
 
 HTML_LINK_RE = re.compile(r"<a\s+href=", re.IGNORECASE)
+PLACEHOLDER_RE = re.compile(
+    r'(?P<bracket>\(\s*)?<a\s+href="(?P<url>[^"]+)">\s*(?:ссылка|источник|здесь|тут)\s*</a>'
+    r'(?(bracket)\s*\))'
+    r'|\(\s*ссылка\s*\)', re.IGNORECASE,
+)
 
 
 def source_news_links(source: str) -> list[tuple[str, str]]:
@@ -87,11 +92,20 @@ def ensure_news_link(sentence: str, source: str) -> str:
     собственному. Совсем без зацепки — приписываем «(источник)», но ссылку
     всё равно не теряем.
     """
+    # У модели бывает «Название» (<a ...>ссылка</a>). Сохраняем адрес
+    # именно этой ссылки, а подпись выбираем из слов самого предложения.
+    placeholder = PLACEHOLDER_RE.search(sentence)
+    if placeholder:
+        sentence = PLACEHOLDER_RE.sub("", sentence)
+        sentence = re.sub(r"[ \t]+([.,;:!?…)])", r"\1", re.sub(r" {2,}", " ", sentence)).strip()
     if HTML_LINK_RE.search(sentence):
         return sentence
     links = source_news_links(source)
     if not links:
         return sentence
+    if placeholder and placeholder["url"]:
+        target = canonical_url(html.unescape(placeholder["url"]))
+        links = [(label, url) for label, url in links if canonical_url(url) == target] or links
 
     tokens = list(ANCHOR_WORD_RE.finditer(sentence))
     span = None
