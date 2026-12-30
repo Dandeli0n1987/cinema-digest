@@ -5,7 +5,8 @@ from __future__ import annotations
 import html
 import re
 from ..constants import LOG
-from ..text import TRAILER_WORD_RE, URL_RE, canonical_url, quote_key, sentence_ends, stem_token, trim_url_punctuation
+from ..text import TRAILER_WORD_RE, URL_RE, canonical_url, quote_key, stem_token, trim_url_punctuation
+from .accuracy import news_sentence_ends
 
 
 # Ссылка в тексте новости после разбора канала: «слово (https://...)».
@@ -191,7 +192,7 @@ def fallback_news_sentence(text: str, max_sentences: int = 2) -> str:
     text = MARKDOWN_LINK_RE.sub(stash_markdown, text)
     text = INLINE_LINK_RE.sub(stash, text)
     text = URL_RE.sub(stash_bare, text)
-    ends = list(sentence_ends(text))
+    ends = list(news_sentence_ends(text))
     if max_sentences >= 2:
         # Меньше двух найденных концов — текст (с ссылкой) не дописан,
         # берём его целиком, чтобы не потерять адрес.

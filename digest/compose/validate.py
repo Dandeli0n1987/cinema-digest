@@ -10,6 +10,7 @@ from ..text import (
     TRAILER_STAT_RE, TRAILER_WORD_RE, URL_RE, canonical_url, lead_sentence,
     second_sentence, sentence_ends, trailer_views, view_count, without_urls,
 )
+from .accuracy import news_sentence_ends, release_wording, summary_problems
 from .budget import budget_slack
 from .links import MARKDOWN_LINK_RE, ensure_news_link
 from .texts import news_kind
@@ -117,6 +118,8 @@ def check_news_sentence(
         # «смотреть: .» — убираем осиротевший пробел перед пунктуацией.
         text = re.sub(r"[ \t]+([.,;:!?…])", r"\1", text)
 
+    if max_sentences >= 2:
+        text = release_wording(text)
     if not text.strip():
         problems.append("пустая строка")
     # Подпись может содержать главную цифру. Сам адрес в факты не входит.
@@ -126,11 +129,12 @@ def check_news_sentence(
         text,
     )
     visible = without_urls(visible_full)
+    problems.extend(summary_problems(source, visible))
     if len(visible_full) > max_chars + slack:
         problems.append(f"длинно ({len(visible_full)} > {max_chars})")
     if not re.search(r"[.!?…][»\")]*\s*$", text.strip()):
         problems.append("нет точки в конце — ответ оборван")
-    ends = list(sentence_ends(text.strip()))
+    ends = list(news_sentence_ends(text.strip()))
     if len(ends) > max_sentences:
         problems.append(
             f"предложений {len(ends)} (больше {max_sentences})"
@@ -164,6 +168,7 @@ def check_news_sentence(
     result = html.escape(text.strip())
     for index, link in enumerate(links):
         result = result.replace(f"\x00{index}\x00", link)
+    result = re.sub(r'\b([Тт]изер-)(<a href="[^"]+">)(трейлер\w*</a>)', r'\2\1\3', result)
     return result, []
 
 
