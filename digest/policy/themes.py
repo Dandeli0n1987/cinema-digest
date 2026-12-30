@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 
 from ..constants import REPRINT_SOURCES
-from ..text import FILM_REVIEW_SITE_PATTERN, REVIEW_SITE_RE, lead_sentence, second_sentence
+from ..text import AUDIENCE_COUNT_RE, FILM_REVIEW_SITE_PATTERN, REVIEW_SITE_RE, lead_sentence, second_sentence
 from .voices import independent_voices
 
 
@@ -441,12 +441,21 @@ CONFIRMED_CAST_RE = re.compile(
 # Сборы и касса: в одном посте допустима только одна такая новость.
 # 16.11 в пост попали и «два боевика на старте проката», и «Скрудж» —
 # автор назвал это недопустимым. Провал/убытки — мажор, его лимит не трогает.
-BOX_OFFICE_RE = re.compile(
-    r"\bкассов\w*|\bбокс-офис\w*|\bсбор(?:ы|ов|ам|ах|а|у|е)?\b|"
-    r"\b(?:собрал|заработал)\w*[^.]{0,30}?(?:\d|млн|млрд|тыс)|"
-    r"(?:\d|млн|млрд|тыс)[^.]{0,30}?\b(?:собрал|заработал)\w*|"
+_REVENUE_TERMS = r"\bкассов\w*|\bбокс-офис\w*|\bсбор(?:ы|ов|ам|ах|а|у|е)?\b"
+_BOX_OFFICE_TERMS = (
+    _REVENUE_TERMS + r"|"
     r"\b(?:миров\w*|домашн\w*|стартов\w*|старт\w*)\s+(?:касс\w*|сбор\w*|прокат\w*)|"
-    r"\bлидер\w*\s+прокат",
+    r"\bлидер\w*\s+прокат"
+)
+BOX_OFFICE_RE = re.compile(
+    _BOX_OFFICE_TERMS + r"|"
+    r"\b(?:собрал|заработал)\w*[^.]{0,30}?(?:\d|млн|млрд|тыс)|"
+    r"(?:\d|млн|млрд|тыс)[^.]{0,30}?\b(?:собрал|заработал)\w*",
+    re.IGNORECASE,
+)
+_EXPLICIT_REVENUE_RE = re.compile(
+    _REVENUE_TERMS + r"|[$€₽]|\b(?:доллар\w*|рубл\w*|евро|заработал\w*)\b|"
+    r"\d[\d., ]*\s*(?:млн|млрд|тыс|миллион\w*|миллиард\w*|тысяч\w*)\s+в прокате\b",
     re.IGNORECASE,
 )
 
@@ -505,7 +514,13 @@ def is_box_office_news(text: str) -> bool:
     lead = theme_lead(text)
     if any(pattern.search(lead) for pattern in SIGNIFICANCE_MAJOR):
         return False
-    return bool(BOX_OFFICE_RE.search(lead))
+    if not BOX_OFFICE_RE.search(lead):
+        return False
+    # «Собрал 46,8 млн зрителей» — аудитория. В смешанной новости оставляем
+    # кассовый лимит только при отдельном указании на выручку.
+    if AUDIENCE_COUNT_RE.search(lead):
+        return bool(_EXPLICIT_REVENUE_RE.search(lead))
+    return True
 
 
 def is_cancellation_news(text: str) -> bool:

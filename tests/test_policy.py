@@ -216,6 +216,33 @@ class CapTest(unittest.TestCase):
         self.assertEqual(verdict.rules, ("theme.reception", "cap.box_office_daily"))
         self.assertEqual(verdict.theme, policy.BOX_OFFICE_DAILY_THEME)
 
+    def test_audience_does_not_spend_box_office_slot(self):
+        text = "«Гарри Поттер» на HBO собрал безумные 46,8 млн зрителей за первые три дня."
+        verdict = rate_story(text)
+        self.assertEqual(verdict.rules, ("theme.reception",))
+        self.assertEqual(verdict.theme, 1.4)
+        for item in (
+            text,
+            "Трейлер нового «Соника» собрал 161 млн просмотров за 24 часа.",
+            "Сериал «Порт 2» за 3 дня собрал 2,5 миллиона зрителей.",
+            "Больше 350 тысяч просмотров собрал тизер «Леса».",
+            "В мировом прокате фильм собрал 3 млн зрителей.",
+        ):
+            with self.subTest(item=item):
+                self.assertFalse(policy.is_box_office_news(item))
+                self.assertNotIn("cap.box_office_daily", rate_story(item).rules)
+
+    def test_audience_does_not_mask_real_revenue(self):
+        for text in (
+            "Фильм собрал 42 млн в прокате благодаря зрителям.",
+            "Фильм собрал 2 млн зрителей и 90 млн долларов.",
+            "Фильм собрал 2 млн зрителей и 90 млн в прокате.",
+            "Фильм собрал 2 млн зрителей и заработал 90 млн.",
+            "Кассовые сборы выросли после 30 млн просмотров трейлера.",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(policy.is_box_office_news(text))
+
     def test_second_trailer_in_cluster_posts_caps_theme(self):
         text = "Вышел трейлер «Оружейного барона 2»."
         posts = [

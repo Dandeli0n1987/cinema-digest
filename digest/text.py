@@ -259,6 +259,61 @@ def lead_titles(text: str) -> set[str]:
     return set(_title_info(text)[0])
 
 
+_DOOMSDAY_TITLES = frozenset(quote_key(name) for name in (
+    "Доктор Дум", "Мстители: Доктор Дум", "Мстители: Судный день", "Avengers: Doomsday",
+))
+_RUSSO_TRACK_RE = re.compile(
+    r"\bс комментари(?:ями|ем) (?:режисс[её]ров )?(?:братьев )?Руссо\b", re.I,
+)
+_SCREENING_RE = re.compile(
+    r"\b(?:просмотр\w*|(?:пере)?смотрет\w*|посмотрет\w*|кинотеатр\w*|сеанс\w*|"
+    r"показ(?:а|е|ы|ов)?|выйдет|выйдут|театральн\w+ верси\w*|TheaterEars)\b",
+    re.IGNORECASE,
+)
+
+
+@lru_cache(maxsize=1024)
+def commentary_title(text: str) -> str:
+    """Показ с аудиокомментарием Руссо. Вводная про «версию» бывает на несколько фраз раньше."""
+    if "руссо" not in text.lower():
+        return ""
+    plain = without_urls(text)
+    if "аудиокомментари" not in plain.lower() and not (
+        _RUSSO_TRACK_RE.search(plain) and _SCREENING_RE.search(plain)
+    ):
+        return ""
+    titles, _ = _title_info(text)
+    if len(titles) != 1:
+        return ""
+    title = next(iter(titles))
+    return "avengers doomsday" if title in _DOOMSDAY_TITLES else title
+
+
+AUDIENCE_COUNT_RE = re.compile(
+    r"\b(\d+(?:[.,]\d+)?)\s*((?:млн|млрд|тыс)\.?|миллион\w*|миллиард\w*|тысяч\w*)?\s*"
+    r"(?:уникальн\w+\s+)?(зрител(?:ь|я|ей|и)|просмотр(?:а|ов|ы)?|человек)\b", re.I,
+)
+_AUDIENCE_PERIOD_RE = re.compile(
+    r"\bза (?:первые )?((?:\d+|два|три|четыре|пять|семь) (?:дня|дней|часа|часов)|сутки|неделю)\b", re.I,
+)
+
+
+@lru_cache(maxsize=1024)
+def _audience_stat(text: str) -> tuple[str, ...] | None:
+    """Один замер аудитории. В RSS название, число и период могут быть в разных фразах."""
+    plain = without_urls(text).lower()
+    count = AUDIENCE_COUNT_RE.search(plain)
+    if not count or not count[2] or count[3].startswith("просмотр"):
+        return None
+    if count[3] == "человек" and not re.search(r"посмотрел\w*\s*$", plain[:count.start()]):
+        return None
+    title = QUOTED_TITLE_RE.search(plain[:count.start()])
+    period = _AUDIENCE_PERIOD_RE.search(plain)
+    if not title or not period:
+        return None
+    return quote_key(title[0]), count[1].replace(".", ","), count[2].rstrip("."), period[1]
+
+
 def different_titles(a: str, b: str) -> bool:
     """Когда явные названия надёжнее совпавших слов или имён."""
     titles_a, site_a = _title_info(a)
@@ -274,6 +329,11 @@ def different_titles(a: str, b: str) -> bool:
     return bool(name_a and name_a == name_b and part_a.isdigit() and part_b.isdigit())
 
 
+def different_stories(a: str, b: str) -> bool:
+    """Даже полное совпадение названия фильма не подтверждает выпуск аудиодорожки."""
+    return commentary_title(a) != commentary_title(b) or different_titles(a, b)
+
+
 def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str | None:
     """Возвращает описание похожести или None."""
     words_a = clean_words(text)
@@ -285,8 +345,10 @@ def duplicate_reason(text: str, existing_texts, threshold: float = 0.5) -> str |
     lead_a = lead_words(text)
 
     for existing in existing_texts:
-        if different_titles(text, existing):
+        if different_stories(text, existing):
             continue
+        if commentary_title(text):
+            return "тот же показ с комментариями Руссо"
         words_b = clean_words(existing)
         if not words_b:
             continue
@@ -717,9 +779,12 @@ def repeat_reason(new_text: str, previous_news) -> str | None:
     # уже может быть подтверждение. Совпавшая ссылка выше остаётся дублем.
     comparable = []
     event = _trailer_event(new_text)
+    audience = _audience_stat(new_text)
     for text in previous:
-        if is_escalation(new_text, text) or different_titles(new_text, text):
+        if is_escalation(new_text, text) or different_stories(new_text, text):
             continue
+        if audience and audience == _audience_stat(text):
+            return "те же зрители за тот же период: " + audience[0]
         other = _trailer_event(text)
         if event and other:
             # Сходство слов не должно отсеять событие следующего дня.

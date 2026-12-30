@@ -43,7 +43,7 @@ from .policy import (
 from .policy.selection import SelectionState
 from .text import (
     canonical_urls,
-    different_titles,
+    different_stories,
     distinct_trailer_facts,
     duplicate_reason,
     lead_sentence,
@@ -122,7 +122,7 @@ def cluster_stories(posts: list[dict]) -> list[dict]:
                 )
                 is not None
                 or (len(entities & cluster["entities"]) >= 2
-                    and not different_titles(post["text"], cluster["text"]))
+                    and not different_stories(post["text"], cluster["text"]))
                 or same_title_trailer(post["text"], cluster["text"])
             )
             if not same_story:
