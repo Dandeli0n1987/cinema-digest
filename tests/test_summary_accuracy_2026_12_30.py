@@ -142,3 +142,10 @@ class SummaryAccuracyTests(unittest.TestCase):
         self.assertFalse(issues)
         self.assertIn('>тизер-трейлером</a>', line)
         self.assertIn(". Премьера — в 2027 году.", line)
+
+    def test_link_on_first_half_of_compound(self):
+        src = "Тизер (https://example.com/t) сериала «Восхитительная»."
+        raw = 'START и PREMIER выпустили <a href="https://example.com/t">тизер</a>-трейлер сериала.'
+        line, issues = check_news_sentence(raw, src)
+        self.assertFalse(issues)
+        self.assertIn('>тизер-трейлер</a>', line)

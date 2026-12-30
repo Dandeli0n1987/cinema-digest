@@ -83,6 +83,12 @@ def _anchor_for_label(label: str, tokens: list[re.Match]) -> tuple[int, int] | N
     return None
 
 
+def whole_video_anchor(sentence: str) -> str:
+    """Под ссылкой всё слово «тизер-трейлер», какой бы фрагмент ни выбрала модель."""
+    sentence = re.sub(r'\b([Тт]изер-)(<a href="[^"]+">)(трейлер\w*</a>)', r'\2\1\3', sentence)
+    return re.sub(r'(<a href="[^"]+">[Тт]изер)</a>(-трейлер\w*)', r'\1\2</a>', sentence)
+
+
 def ensure_news_link(sentence: str, source: str) -> str:
     """Готовая строка новости (HTML) обязательно со ссылкой, если она есть в источнике.
 
@@ -100,7 +106,7 @@ def ensure_news_link(sentence: str, source: str) -> str:
         sentence = PLACEHOLDER_RE.sub("", sentence)
         sentence = re.sub(r"[ \t]+([.,;:!?…)])", r"\1", re.sub(r" {2,}", " ", sentence)).strip()
     if HTML_LINK_RE.search(sentence):
-        return sentence
+        return whole_video_anchor(sentence)
     links = source_news_links(source)
     if not links:
         return sentence
@@ -137,7 +143,9 @@ def ensure_news_link(sentence: str, source: str) -> str:
         LOG.warning("Ссылка новости привязана к слову «источник»: %s", sentence[:80])
         return f'{body} (<a href="{href}">источник</a>).'
     start, end = span
-    return f'{sentence[:start]}<a href="{href}">{sentence[start:end]}</a>{sentence[end:]}'
+    return whole_video_anchor(
+        f'{sentence[:start]}<a href="{href}">{sentence[start:end]}</a>{sentence[end:]}'
+    )
 
 
 def news_link_gaps(lines, sources) -> list[int]:
