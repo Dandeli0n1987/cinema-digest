@@ -9765,6 +9765,24 @@
      "unsupported": false,
      "url": "https://t.me/vestnikkino/843"
     },
+    "844": {
+     "album": false,
+     "date": "2026-12-31",
+     "essay_candidate": false,
+     "first_line": "С Новым годом, любимые подписчики!",
+     "has_text": true,
+     "id": 844,
+     "needs_attention": false,
+     "published_at": "2026-12-31T20:59:06+00:00",
+     "reason": "в первой строке нет названия рубрики",
+     "rubric": null,
+     "status": "unparsed",
+     "text_hash": "95f35d9211b26664",
+     "text_len": 34,
+     "title": null,
+     "unsupported": false,
+     "url": "https://t.me/vestnikkino/844"
+    },
     "87": {
      "album": false,
      "date": "2025-04-14",
